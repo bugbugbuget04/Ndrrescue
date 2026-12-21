@@ -1,0 +1,71 @@
+"""SQLite storage: conversations, messages and a per-shipment timeline (M4).
+
+Every important thing that happens to a shipment (NDR received, message sent,
+outcome collected, TMS write done or failed) is added to `timeline`, so the ops
+console can show the full story of one shipment in order.
+"""
+import json
+import sqlite3
+import time
+import uuid
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS conversations (
+  id TEXT PRIMARY KEY, awb TEXT, reason TEXT, language TEXT,
+  state TEXT, outcome TEXT, human_takeover INTEGER DEFAULT 0,
+  created_at REAL, updated_at REAL);
+CREATE TABLE IF NOT EXISTS messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, conversation_id TEXT,
+  sender TEXT, text TEXT, created_at REAL);
+CREATE TABLE IF NOT EXISTS timeline (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, awb TEXT, event TEXT,
+  detail TEXT, created_at REAL);
+"""
+
+
+class Store:
+    def __init__(self, path: str):
+        self.db = sqlite3.connect(path, check_same_thread=False)
+        self.db.row_factory = sqlite3.Row
+        self.db.executescript(SCHEMA)
+
+    def new_conversation(self, awb: str, reason: str, language: str) -> str:
+        cid = uuid.uuid4().hex[:12]
+        now = time.time()
+        self.db.execute("INSERT INTO conversations VALUES (?,?,?,?,?,?,0,?,?)",
+                        (cid, awb, reason, language, "started", None, now, now))
+        self.db.commit()
+        return cid
+
+    def get_conversation(self, cid: str) -> dict | None:
+        row = self.db.execute("SELECT * FROM conversations WHERE id=?", (cid,)).fetchone()
+        if not row:
+            return None
+        c = dict(row)
+        c["outcome"] = json.loads(c["outcome"]) if c["outcome"] else {}
+        return c
+
+    def update_conversation(self, cid: str, state: str, outcome: dict):
+        self.db.execute("UPDATE conversations SET state=?, outcome=?, updated_at=? WHERE id=?",
+                        (state, json.dumps(outcome), time.time(), cid))
+        self.db.commit()
+
+    def add_message(self, cid: str, sender: str, text: str):
+        self.db.execute("INSERT INTO messages (conversation_id, sender, text, created_at) "
+                        "VALUES (?,?,?,?)", (cid, sender, text, time.time()))
+        self.db.commit()
+
+    def messages(self, cid: str) -> list[dict]:
+        rows = self.db.execute("SELECT sender, text, created_at FROM messages "
+                               "WHERE conversation_id=? ORDER BY id", (cid,)).fetchall()
+        return [dict(r) for r in rows]
+
+    def add_event(self, awb: str, event: str, detail: dict | None = None):
+        self.db.execute("INSERT INTO timeline (awb, event, detail, created_at) VALUES (?,?,?,?)",
+                        (awb, event, json.dumps(detail or {}), time.time()))
+        self.db.commit()
+
+    def timeline(self, awb: str) -> list[dict]:
+        rows = self.db.execute("SELECT event, detail, created_at FROM timeline "
+                               "WHERE awb=? ORDER BY id", (awb,)).fetchall()
+        return [{**dict(r), "detail": json.loads(r["detail"])} for r in rows]
