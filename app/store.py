@@ -28,11 +28,19 @@ class Store:
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
+        # added Dec 22 for the reminder; ALTER keeps databases made by the Dec 21 version working
+        for col in ("reminders_sent INTEGER DEFAULT 0", "last_agent_at REAL", "last_customer_at REAL"):
+            try:
+                self.db.execute(f"ALTER TABLE conversations ADD COLUMN {col}")
+            except sqlite3.OperationalError:
+                pass  # column already there
+        self.db.commit()
 
     def new_conversation(self, awb: str, reason: str, language: str) -> str:
         cid = uuid.uuid4().hex[:12]
         now = time.time()
-        self.db.execute("INSERT INTO conversations VALUES (?,?,?,?,?,?,0,?,?)",
+        self.db.execute("INSERT INTO conversations (id, awb, reason, language, state, outcome, "
+                        "human_takeover, created_at, updated_at) VALUES (?,?,?,?,?,?,0,?,?)",
                         (cid, awb, reason, language, "started", None, now, now))
         self.db.commit()
         return cid
@@ -45,14 +53,35 @@ class Store:
         c["outcome"] = json.loads(c["outcome"]) if c["outcome"] else {}
         return c
 
-    def update_conversation(self, cid: str, state: str, outcome: dict):
-        self.db.execute("UPDATE conversations SET state=?, outcome=?, updated_at=? WHERE id=?",
-                        (state, json.dumps(outcome), time.time(), cid))
+    def update_conversation(self, cid: str, state: str, outcome: dict, language: str | None = None):
+        self.db.execute("UPDATE conversations SET state=?, outcome=?, updated_at=?, "
+                        "language=COALESCE(?, language) WHERE id=?",
+                        (state, json.dumps(outcome), time.time(), language, cid))
         self.db.commit()
 
     def add_message(self, cid: str, sender: str, text: str):
+        now = time.time()
         self.db.execute("INSERT INTO messages (conversation_id, sender, text, created_at) "
-                        "VALUES (?,?,?,?)", (cid, sender, text, time.time()))
+                        "VALUES (?,?,?,?)", (cid, sender, text, now))
+        col = "last_customer_at" if sender == "customer" else "last_agent_at"
+        self.db.execute(f"UPDATE conversations SET {col}=? WHERE id=?", (now, cid))
+        self.db.commit()
+
+    def waiting_on_customer(self, cutoff: float) -> list[dict]:
+        """Open conversations whose last agent message (before `cutoff`, a timestamp) got no answer."""
+        rows = self.db.execute(
+            "SELECT * FROM conversations WHERE state IN ('started','collecting','confirming') "
+            "AND human_takeover=0 AND last_agent_at < ? "
+            "AND (last_customer_at IS NULL OR last_customer_at < last_agent_at)",
+            (cutoff,)).fetchall()
+        return [dict(r) for r in rows]
+
+    def mark_reminder(self, cid: str):
+        self.db.execute("UPDATE conversations SET reminders_sent = reminders_sent + 1 WHERE id=?", (cid,))
+        self.db.commit()
+
+    def set_state(self, cid: str, state: str):
+        self.db.execute("UPDATE conversations SET state=?, updated_at=? WHERE id=?", (state, time.time(), cid))
         self.db.commit()
 
     def messages(self, cid: str) -> list[dict]:

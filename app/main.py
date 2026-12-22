@@ -4,26 +4,24 @@ Includes the two test hooks AccioJob's automated tests call (names must stay
 exactly as in the brief), turned on by ENABLE_EVAL_HOOKS=true.
 """
 import os
-import re
+import time
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
 from app import agent
+from app.llm import mask
+from app.replies import guard, say
 from app.store import Store
 from app.tms import TMSClient, TMSError
 
 load_dotenv()
 BASE_URL = os.getenv("TMS_BASE_URL", "https://d2fx6o52qv8n2b.cloudfront.net")
 EVAL_ON = os.getenv("ENABLE_EVAL_HOOKS", "false").lower() == "true"
+REMINDER_AFTER_MIN = float(os.getenv("REMINDER_AFTER_MIN", "120"))
 store = Store(os.getenv("DB_PATH", "ndr.db"))
 app = FastAPI(title="Dellivery NDR Rescue")
-
-
-def mask(text: str) -> str:
-    """M6: hide phone numbers and long digit runs before logging or sending to an LLM."""
-    return re.sub(r"\d{7,}", lambda m: m.group()[:2] + "*" * (len(m.group()) - 4) + m.group()[-2:], text)
 
 
 def write_back(tms: TMSClient, awb: str, outcome: dict, action: str):
@@ -78,7 +76,8 @@ def eval_start(req: StartReq):
     cid = store.new_conversation(req.awb, reason, customer.get("preferred_language") or "en")
     KEYS[cid] = req.tms_api_key
     store.add_event(req.awb, "ndr_received", {"reason": reason})
-    text = agent.greeting(reason, customer.get("name", ""))
+    text = guard(agent.greeting(reason, customer.get("name", ""),
+                                customer.get("preferred_language") or "en"))
     store.add_message(cid, "agent", text)
     return {"conversation_id": cid, "messages": [{"text": text}]}
 
@@ -92,12 +91,40 @@ def eval_message(cid: str, req: MsgReq):
         raise HTTPException(404)
     store.add_message(cid, "customer", req.text)
     replies, state, outcome, action = agent.step(conv, req.text)
-    store.update_conversation(cid, state, outcome)
+    lang = agent.detect_language(req.text, conv.get("language") or "en")
+    store.update_conversation(cid, state, outcome, lang)
     if action:  # write to the TMS before replying, as the brief requires
         write_back(TMSClient(BASE_URL, KEYS[cid]), conv["awb"], outcome, action)
+    replies = [guard(r) for r in replies]  # M6: no refund/discount promises ever go out
     for r in replies:
         store.add_message(cid, "agent", r)
     return {"messages": [{"text": r} for r in replies]}
+
+
+def run_reminders(now: float | None = None) -> dict:
+    """One reminder per silent customer, then hand the chat to ops (M3).
+
+    Call this every few minutes (Render cron job, or the endpoint below).
+    """
+    now = now or time.time()
+    reminded, handed = [], []
+    for conv in store.waiting_on_customer(now - REMINDER_AFTER_MIN * 60):
+        if conv["reminders_sent"]:
+            store.set_state(conv["id"], "handed_to_ops")
+            store.add_event(conv["awb"], "handed_to_ops", {"reason": "no reply after reminder"})
+            handed.append(conv["id"])
+        else:
+            text = guard(say("reminder", conv["language"] or "en"))
+            store.add_message(conv["id"], "agent", text)
+            store.mark_reminder(conv["id"])
+            store.add_event(conv["awb"], "reminder_sent", {})
+            reminded.append(conv["id"])
+    return {"reminded": reminded, "handed_to_ops": handed}
+
+
+@app.post("/api/jobs/reminders")
+def reminders_job():
+    return run_reminders()
 
 
 @app.get("/api/shipments/{awb}/timeline")
