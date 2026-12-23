@@ -20,7 +20,11 @@ import httpx
 
 
 class TMSError(Exception):
-    pass
+    """status is the HTTP status the TMS sent (None if it never answered)."""
+
+    def __init__(self, message: str, status: int | None = None):
+        super().__init__(message)
+        self.status = status
 
 
 class RateLimiter:
@@ -43,6 +47,31 @@ class RateLimiter:
 def idempotency_key(awb: str, action: str, payload: dict) -> str:
     raw = f"{awb}|{action}|{json.dumps(payload, sort_keys=True)}"
     return hashlib.sha256(raw.encode()).hexdigest()[:32]
+
+
+def read_serviceability(data) -> dict | None:
+    """Reads the pincode answer. The sandbox docs only say "serviceability",
+    so this accepts the common field names. Check one real answer (see
+    "Check the pincode endpoint" in the README) and trim this to the real
+    field once we know it."""
+    if not isinstance(data, dict):
+        return None
+    d = data.get("data") if isinstance(data.get("data"), dict) else data
+    serviceable = None
+    for key in ("serviceable", "is_serviceable", "servicable", "deliverable", "cod_available"):
+        if key in d:
+            serviceable = bool(d[key])
+            break
+    if serviceable is None:
+        status = str(d.get("status", "")).lower()
+        if status in ("serviceable", "active", "ok", "yes"):
+            serviceable = True
+        elif status in ("not_serviceable", "unserviceable", "non_serviceable", "inactive", "no"):
+            serviceable = False
+    if serviceable is None:
+        return None
+    city = d.get("city") or d.get("district") or ""
+    return {"serviceable": serviceable, "city": str(city)}
 
 
 class TMSClient:
@@ -76,14 +105,15 @@ class TMSClient:
                 time.sleep(float(r.headers.get("Retry-After", delay)))
                 continue
             if r.status_code >= 500:
-                last_error = TMSError(f"{r.status_code} on {path}")
+                last_error = TMSError(f"{r.status_code} on {path}", r.status_code)
                 time.sleep(delay)
                 delay *= 2
                 continue
             if r.status_code >= 400:
-                raise TMSError(f"{r.status_code} on {path}: {r.text[:200]}")
+                raise TMSError(f"{r.status_code} on {path}: {r.text[:200]}", r.status_code)
             return r.json() if r.content else {}
-        raise TMSError(f"gave up after {self.max_retries} tries on {path}: {last_error}")
+        status = last_error.status if isinstance(last_error, TMSError) else None
+        raise TMSError(f"gave up after {self.max_retries} tries on {path}: {last_error}", status)
 
     def _write(self, awb: str, action: str, payload: dict) -> dict:
         key = idempotency_key(awb, action, payload)
@@ -110,6 +140,21 @@ class TMSClient:
 
     def pincode(self, pincode: str) -> dict:
         return self._request("GET", f"/v1/pincodes/{pincode}")
+
+    def check_pincode(self, pincode: str) -> dict | None:
+        """Asks the TMS if it delivers to this pincode (added Dec 23).
+
+        Returns {"serviceable": True/False, "city": "..."}, or None when we
+        can't tell (TMS down, or an answer we don't understand). A 404 means
+        the TMS doesn't know the pincode, so we treat it as not serviceable.
+        """
+        try:
+            data = self._request("GET", f"/v1/pincodes/{pincode}")
+        except TMSError as e:
+            if e.status == 404:
+                return {"serviceable": False, "city": ""}
+            return None
+        return read_serviceability(data)
 
     # ---- writes (all idempotent) ----------------------------------------
     def reattempt(self, awb: str, date: str, slot: str, note: str = ""):

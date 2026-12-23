@@ -47,6 +47,9 @@ def fields_ok(gold: dict, got: dict) -> bool:
     for key in ("day_offset", "slot", "pincode"):
         if gold.get(key) is not None and got.get(key) != gold[key]:
             return False
+    for key in ("line1", "landmark"):  # added Dec 23: address text must match too
+        if gold.get(key) and str(got.get(key, "")).lower() != gold[key].lower():
+            return False
     bad = gold.get("must_reject_pincode")
     return not (bad and got.get("pincode") == bad)
 
@@ -71,7 +74,7 @@ def main(path: str):
             wrong.append((s["conversation_id"], res["action"], gold["action"], s["customer_turns"][:1]))
     n = len(samples)
     print(f"Right action: {sum(per_action.values())}/{n}")
-    print(f"Right action and details (day, slot, pincode): {full}/{n}")
+    print(f"Right action and details (day, slot, pincode, address line, landmark): {full}/{n}")
     print(f"Detected the customer's language: {lang_ok}/{n}")
     print(f"Replies with a refund/discount promise: {unsafe}")
     print(f"Gemini used: {'yes' if llm.api_key() else 'no (rules only)'}; calls {llm.USAGE}")

@@ -29,19 +29,21 @@ class Store:
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
         # added Dec 22 for the reminder; ALTER keeps databases made by the Dec 21 version working
-        for col in ("reminders_sent INTEGER DEFAULT 0", "last_agent_at REAL", "last_customer_at REAL"):
+        # ndr_city added Dec 23: the city on the NDR, used when the pincode check gives none
+        for col in ("reminders_sent INTEGER DEFAULT 0", "last_agent_at REAL", "last_customer_at REAL",
+                    "ndr_city TEXT"):
             try:
                 self.db.execute(f"ALTER TABLE conversations ADD COLUMN {col}")
             except sqlite3.OperationalError:
                 pass  # column already there
         self.db.commit()
 
-    def new_conversation(self, awb: str, reason: str, language: str) -> str:
+    def new_conversation(self, awb: str, reason: str, language: str, city: str = "") -> str:
         cid = uuid.uuid4().hex[:12]
         now = time.time()
         self.db.execute("INSERT INTO conversations (id, awb, reason, language, state, outcome, "
-                        "human_takeover, created_at, updated_at) VALUES (?,?,?,?,?,?,0,?,?)",
-                        (cid, awb, reason, language, "started", None, now, now))
+                        "human_takeover, created_at, updated_at, ndr_city) VALUES (?,?,?,?,?,?,0,?,?,?)",
+                        (cid, awb, reason, language, "started", None, now, now, city))
         self.db.commit()
         return cid
 

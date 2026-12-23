@@ -13,14 +13,26 @@ Setup -
 How the agent decides -
 Gemini only reads what the customer meant (it returns a small JSON label). It never writes what the customer sees. Every reply comes from fixed templates in English, Hinglish, Hindi and Tamil in app/replies.py, so the agent cannot promise a refund or a discount, and a person can check every reply. Rules run first because they are free and fast; Gemini is asked only when the rules can't tell. Phone numbers and long digit runs are masked before anything goes to Gemini, and address messages are never sent to it.
 
+How an address gets fixed -
+1. The agent reads the house number and street, the landmark and the pincode from the customer's message (app/agent.py, parse_address), and asks only for what is missing.
+2. Before reading the address back, it asks the TMS whether it delivers to that pincode (GET /v1/pincodes/{pincode}). If not, the customer is asked for another pincode, and the refused one is never accepted again in that chat. Answers are cached, to save the 30-requests-a-minute budget.
+3. The customer sees the full address, with the city from the TMS, and says yes.
+4. The address is written with POST /v1/shipments/{awb}/address and an Idempotency-Key made from the shipment and the address, so retries after a lost response can't write it twice.
+5. If the TMS refuses the address, the agent asks for the pincode again. If the TMS is down after all retries, the customer is told the team will finish it and the chat goes to the desk. The agent never says "done" unless the write worked.
+
+Check the pincode endpoint -
+The sandbox docs don't show the pincode answer's fields, so app/tms.py (read_serviceability) accepts the common names. To see the real answer once, in PowerShell with your key:
+Invoke-RestMethod -Uri "https://d2fx6o52qv8n2b.cloudfront.net/v1/pincodes/560038" -Headers @{Authorization = "Bearer $env:TMS_API_KEY"} | ConvertTo-Json
+
 Feature status -
 - M1 Discovery note: docs/discovery.md
 - M2 TMS client: retries, backoff, rate limit, pagination, idempotent writes (tests/test_tms.py)
-- M3 Conversation agent: all 5 failure reasons, replies in English, Hinglish, Hindi and Tamil, reads the outcome back before writing, one reminder then hand-off to ops (POST /api/jobs/reminders, run it every few minutes)
-- M4 Write-back and timeline: app/main.py and app/store.py
+- M3 Conversation agent: all 5 failure reasons, address capture over several messages (house number, landmark, pincode), replies in English, Hinglish, Hindi and Tamil, reads the outcome back before writing, one reminder then hand-off to ops (POST /api/jobs/reminders, run it every few minutes)
+- M4 Write-back and timeline: app/main.py and app/store.py. Failed writes are never reported to the customer as done; a refused address asks for the pincode again, an outage hands the chat to the desk.
 - M5 Ops console: not started
 - M6 Safety: STOP opt-out, phone masking before Gemini and in logs, guard on every outgoing message that blocks refund, discount and free delivery promises
-- G1 Eval: eval/run_eval.py. Dec 22, rules only: right action 300/300, right day/slot/pincode 300/300, language detected 284/300, 0 money promises. The rules were tuned on these same 300 chats, so real chats will score lower.
+- G1 Eval: eval/run_eval.py. Dec 23, rules only: right action 300/300, right details 300/300 (day, slot, pincode, and from Dec 23 also the address line and landmark), language detected 284/300, 0 money promises. The rules were tuned on these same 300 chats, so real chats will score lower.
+- Bonus pincode check: every pincode is checked against the TMS before the address is read back or written (tests/test_day2.py)
 - Bonus native-script replies: Hindi in Devanagari and Tamil in Tamil script
 
 Test logins - TODO once the ops console exists.
@@ -28,3 +40,4 @@ Test logins - TODO once the ops console exists.
 AI usage log -
 - Dec 21: starter project and discovery draft made with Claude, then read and run line by line.
 - Dec 22: used Claude to add the Gemini step (app/llm.py), the reply templates in four languages (app/replies.py), the safety guard, the reminder job and the eval script. I chose to let Gemini only label messages, never write replies, so it can't promise refunds. Tests added in tests/test_day1.py; ran pytest and the eval myself.
+- Dec 23: used Claude to add the address flow (house number, landmark and pincode over several messages), the TMS pincode check with caching, and safer write-back handling (refused address asks again, TMS outage goes to the desk). I chose to check the pincode before the read-back so the customer never confirms an address we can't deliver to. Tests added in tests/test_day2.py; ran pytest and the eval myself.

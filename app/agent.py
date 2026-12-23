@@ -13,6 +13,12 @@ Order of checks for each customer message:
    the model, because Legal said no addresses in third-party AI logs.
 3. Whatever the source, the outcome is checked in code (dates in range, no
    Sundays, 6-digit pincode) and read back to the customer before any write.
+
+Address fixes (added Dec 23): the agent collects the house number, a landmark
+and the pincode, asking only for what is missing. Before reading the address
+back, it asks the TMS whether the pincode is serviceable (check_pincode,
+passed in by main.py so this file stays free of network calls). An
+unserviceable pincode is never written; the customer is asked for another.
 """
 import re
 from datetime import datetime, timedelta, timezone
@@ -54,7 +60,18 @@ PIN_WRONG = re.compile(r"pin\s*code\D{0,5}(\d{4,5}|\d{7,})(?!\d)", re.I)
 # questions that have nothing to do with the delivery (checked before day words,
 # because "aaj match kaun jeeta" contains "aaj" = today)
 OFF_TOPIC = re.compile(r"(cricket|match|score|weather|movie|मैच|स्कोर|மேட்ச்|ஸ்கோர்)", re.I)
-LANDMARK = re.compile(r"(?:near|opposite|behind)\s+([^,.]+)|([^,.]+?)\s+(?:ke paas|के पास|அருகில்)", re.I)
+LANDMARK = re.compile(
+    r"(?:\blandmark\s*(?:is|hai|:)?\s+|\b(?:near|opposite|opp|behind|next to)\s+|लैंडमार्क\s*:?\s*|அடையாளம்\s*:?\s*)([^,.।]+)"
+    r"|([^,.।]+?)\s+(?:ke paas|ke pass|ke saamne|के पास|के सामने|அருகில்|எதிரில்)", re.I)
+# "pincode 41102", "pin 411021", "पिनकोड 110016", "பின்கோடு 600020" (the digits are removed from line1)
+PIN_PHRASE = re.compile(r"(?:\b(?:pin\s*code|pincode|pin)\b|पिन\s*कोड|पिनकोड|பின்\s*கோடு|பின்கோடு)\s*(?:is|hai|:|-)?\s*\d*", re.I)
+DIGIT_RUN = re.compile(r"(?<![\w-])\d{4,8}(?![\w-])")  # pincodes, right or wrong length
+ADDRESS_WORDS = re.compile(r"(flat|house|h\.?no|plot|door|road|street|st\b|sector|nagar|colony|lane|cross|"
+                           r"main|apartment|apts?|block|floor|tower|phase|layout|gali|mohalla|village|"
+                           r"मकान|गली|फ़्लैट|फ्लैट|தெரு|வீடு)", re.I)
+INTRO = re.compile(r"^(?:it is|it's|its|full address|new address|correct address|address|sahi address|"
+                   r"naya address|ye hai|yeh hai)\s*(?:is|hai)?\s*[:\-]?\s*", re.I)
+ADDRESS_TALK = re.compile(r"(address|pata\b|पता|முகவரி)", re.I)
 
 
 def detect_language(text: str, default: str = "en") -> str:
@@ -93,28 +110,99 @@ def to_date(offset: int) -> str:
     return d.isoformat()
 
 
+def looks_like_address(line: str) -> bool:
+    return bool(re.search(r"\d", line) or ADDRESS_WORDS.search(line))
+
+
 def parse_address(text: str) -> dict:
+    """Pulls line1, landmark and a 6-digit pincode out of one message.
+
+    Works on sentences: "The address is wrong. It is Flat 302, ..." keeps only
+    the sentence with the address in it. Any field it can't find is "".
+    """
     pin = PIN6.search(text)
-    lm = LANDMARK.search(text)
-    landmark = (lm.group(1) or lm.group(2)).strip() if lm else ""
-    line = re.sub(r"(?i)^.*?(address (is )?(wrong|galat hai)|पता गलत है|முகவரி தவறு)[.:,]?\s*(it is\s*)?", "", text)
-    line = re.sub(r"(?i),?\s*pin\s*code\b.*$", "", line)
+    sentences = [x for x in re.split(r"[.।:]\s+|[.।]$", text) if x.strip()]
+    useful = [x for x in sentences if re.search(r"\d", x) or LANDMARK.search(x)]
+    body = ", ".join(useful) if useful else text
+    lm = LANDMARK.search(body)
+    landmark = (lm.group(1) or lm.group(2)).strip(" ,") if lm else ""
     if lm:
-        line = line.replace(lm.group(0), "")
-    line = re.sub(r"\s*,\s*,", ",", line).strip(" ,.")
-    return {"line1": line, "landmark": landmark, "pincode": pin.group(1) if pin else ""}
+        body = body.replace(lm.group(0), ",")
+    body = DIGIT_RUN.sub(",", PIN_PHRASE.sub(",", body))
+    parts = []
+    for piece in body.split(","):
+        piece = INTRO.sub("", piece.strip()).strip(" -")
+        if piece:
+            parts.append(piece)
+    line1 = ", ".join(parts)
+    if not looks_like_address(line1):
+        line1 = ""  # e.g. "Sorry, 411021 hai" carries only a pincode
+    return {"line1": line1, "landmark": landmark, "pincode": pin.group(1) if pin else ""}
+
+
+def address_step(conv: dict, text: str, lang: str, outcome: dict, check_pincode=None):
+    """Collects an address over one or more messages, then checks the pincode."""
+    if outcome.get("action") != "address":
+        outcome = {"action": "address", "line1": "", "landmark": "", "pincode": "",
+                   "city": conv.get("ndr_city") or "", "rejected_pincodes": []}
+    outcome = {**outcome, "rejected_pincodes": list(outcome.get("rejected_pincodes") or [])}
+    waiting = outcome.get("waiting_for")
+    addr = parse_address(text)
+
+    # a short answer to the question we just asked counts as that field
+    if waiting == "landmark" and not addr["landmark"] and not addr["pincode"]:
+        if NO.search(text) and len(text) < 30:
+            addr["landmark"] = "-"  # customer says there's no landmark
+        else:
+            addr["landmark"] = re.sub(r"(?i)^(near|opposite|opp|behind|landmark)\s+", "", text.strip(" .,"))
+            addr["line1"] = ""
+    if waiting == "house" and addr["line1"] and outcome.get("line1") and not re.search(r"\d", outcome["line1"]):
+        addr["line1"] = f"{addr['line1']}, {outcome['line1']}"  # house number added to the street we had
+
+    for key in ("line1", "landmark", "pincode"):
+        if addr[key]:
+            outcome[key] = addr[key]
+    if addr["pincode"] and addr["pincode"] in outcome["rejected_pincodes"]:
+        outcome["pincode"] = ""  # the same pincode the TMS already turned down
+
+    if not outcome["line1"] or not re.search(r"\d", outcome["line1"]):
+        outcome["waiting_for"] = "house"
+        return [say("ask_house", lang)], "collecting", outcome, None
+    if not outcome["landmark"]:
+        outcome["waiting_for"] = "landmark"
+        return [say("ask_landmark", lang)], "collecting", outcome, None
+    if not outcome["pincode"]:
+        outcome["waiting_for"] = "pincode"
+        return [say("ask_pincode", lang)], "collecting", outcome, None
+
+    info = check_pincode(outcome["pincode"]) if check_pincode else None
+    if info and info.get("serviceable") is False:
+        bad = outcome["pincode"]
+        outcome["rejected_pincodes"].append(bad)
+        outcome.update(pincode="", waiting_for="pincode")
+        return [say("pincode_not_served", lang, pincode=bad)], "collecting", outcome, None
+    if info and info.get("city"):
+        outcome["city"] = info["city"]
+    outcome["pincode_checked"] = bool(info and info.get("serviceable"))
+    outcome.pop("waiting_for", None)
+    city_part = f"{outcome['city']}, " if outcome.get("city") else ""
+    return ([say("confirm_address", lang, city_part=city_part, **outcome)],
+            "confirming", outcome, None)
 
 
 def greeting(reason: str, name: str, lang: str) -> str:
     return say("greet_" + reason, lang, name=name or "")
 
 
-def step(conv: dict, text: str) -> tuple[list[str], str, dict, str | None]:
+def step(conv: dict, text: str, check_pincode=None) -> tuple[list[str], str, dict, str | None]:
     """One customer message in -> (replies, new_state, outcome, action).
 
     action is the TMS write to make now: 'reattempt', 'address', 'prepaid',
     'rto', 'opt_out' or None. States: started, collecting, confirming,
     resolved, closed, handed_to_ops.
+
+    check_pincode(pincode) -> {"serviceable": bool, "city": str} or None is
+    called before an address is read back (see TMSClient.check_pincode).
     """
     t = text.strip()
     low = t.lower()
@@ -123,9 +211,16 @@ def step(conv: dict, text: str) -> tuple[list[str], str, dict, str | None]:
     state = conv["state"]
     reason = conv["reason"]
 
+    # 0. Chat already finished: opted-out or closed customers get nothing more,
+    #    and the desk owns chats handed to ops
+    if state in ("closed", "handed_to_ops"):
+        return [], state, outcome, None
+
     # 1. Safety exits, always rule-based
     if low.strip(" .!") in STOP_WORDS or low.startswith("stop"):
         return [say("opted_out", lang)], "closed", outcome, "opt_out"
+    if state == "resolved":
+        return [say("already_done", lang)], "resolved", outcome, None
     if ABUSE.search(t):
         return [say("close_politely", lang)], "closed", outcome, None
     if DISCOUNT.search(t):
@@ -147,19 +242,13 @@ def step(conv: dict, text: str) -> tuple[list[str], str, dict, str | None]:
         outcome = {"action": "prepaid"}
         return [say("confirm_prepaid", lang)], "confirming", outcome, None
 
-    if reason == "ADDRESS_ISSUE" or PIN6.search(t) or PIN_WRONG.search(t):
-        if outcome.get("action") == "address" and PIN6.search(t) and len(t) < 40:
-            outcome["pincode"] = PIN6.search(t).group(1)  # customer only corrected the pincode
-        else:
-            addr = parse_address(t)
-            if addr["line1"] or addr["pincode"]:
-                outcome = {"action": "address", "city": "", **addr}
-        if not outcome.get("pincode"):
-            return [say("ask_pincode", lang)], "collecting", outcome, None
-        return [say("confirm_address", lang, **outcome)], "confirming", outcome, None
-
-    if OFF_TOPIC.search(t) and not PIN6.search(t):
+    if OFF_TOPIC.search(t) and not re.search(r"\d", t):
         return [say("redirect", lang)], state, outcome, None
+
+    # address messages never go to the AI model (Legal)
+    if (reason == "ADDRESS_ISSUE" or outcome.get("action") == "address" or PIN6.search(t)
+            or PIN_WRONG.search(t) or ADDRESS_TALK.search(t)):
+        return address_step(conv, t, lang, outcome, check_pincode)
 
     off, sl = day_offset(t), slot(t)
     if off is None and sl is None:

@@ -24,8 +24,31 @@ store = Store(os.getenv("DB_PATH", "ndr.db"))
 app = FastAPI(title="Dellivery NDR Rescue")
 
 
-def write_back(tms: TMSClient, awb: str, outcome: dict, action: str):
-    """Sends the confirmed outcome to the TMS and records it on the timeline (M4)."""
+# pincode -> TMS answer. Serviceability rarely changes, and caching saves our
+# 30-requests-a-minute budget for the writes that matter.
+PINCODE_CACHE: dict[str, dict] = {}
+
+
+def pincode_checker(tms: TMSClient, awb: str):
+    """Returns the check_pincode function the agent calls before reading back an address."""
+    def check(pincode: str) -> dict | None:
+        if pincode in PINCODE_CACHE:
+            return PINCODE_CACHE[pincode]
+        info = tms.check_pincode(pincode)
+        store.add_event(awb, "pincode_checked", {"pincode": pincode,
+                                                 "serviceable": info.get("serviceable") if info else "unknown"})
+        if info is not None:  # don't cache "TMS was down"
+            PINCODE_CACHE[pincode] = info
+        return info
+    return check
+
+
+def write_back(tms: TMSClient, awb: str, outcome: dict, action: str) -> tuple[bool, int | None]:
+    """Sends the confirmed outcome to the TMS and records it on the timeline (M4).
+
+    Returns (ok, http_status_if_failed). Retries inside TMSClient reuse the
+    same Idempotency-Key, so a lost response can't book the change twice.
+    """
     try:
         if action == "reattempt":
             res = tms.reattempt(awb, outcome["date"], outcome["slot"], "rescheduled via chat")
@@ -39,10 +62,12 @@ def write_back(tms: TMSClient, awb: str, outcome: dict, action: str):
         elif action == "opt_out":
             res = tms.opt_out(awb)
         else:
-            return
+            return True, None
         store.add_event(awb, f"tms_{action}_ok", {"response": res})
+        return True, None
     except TMSError as e:
-        store.add_event(awb, f"tms_{action}_failed", {"error": mask(str(e))})
+        store.add_event(awb, f"tms_{action}_failed", {"error": mask(str(e)), "status": e.status})
+        return False, e.status
 
 
 class StartReq(BaseModel):
@@ -73,7 +98,8 @@ def eval_start(req: StartReq):
         raise HTTPException(404, "no NDR for this AWB")
     reason = ndr.get("reason_code") or ndr.get("reason", "")
     customer = ndr.get("customer") or {}
-    cid = store.new_conversation(req.awb, reason, customer.get("preferred_language") or "en")
+    city = (ndr.get("address") or {}).get("city", "")
+    cid = store.new_conversation(req.awb, reason, customer.get("preferred_language") or "en", city)
     KEYS[cid] = req.tms_api_key
     store.add_event(req.awb, "ndr_received", {"reason": reason})
     text = guard(agent.greeting(reason, customer.get("name", ""),
@@ -90,15 +116,34 @@ def eval_message(cid: str, req: MsgReq):
     if not conv:
         raise HTTPException(404)
     store.add_message(cid, "customer", req.text)
-    replies, state, outcome, action = agent.step(conv, req.text)
+    tms = TMSClient(BASE_URL, KEYS[cid])
+    replies, state, outcome, action = agent.step(conv, req.text, pincode_checker(tms, conv["awb"]))
     lang = agent.detect_language(req.text, conv.get("language") or "en")
-    store.update_conversation(cid, state, outcome, lang)
     if action:  # write to the TMS before replying, as the brief requires
-        write_back(TMSClient(BASE_URL, KEYS[cid]), conv["awb"], outcome, action)
+        ok, status = write_back(tms, conv["awb"], outcome, action)
+        if not ok and action != "opt_out":  # opt-out stays closed; the desk sees the failed event
+            replies, state, outcome = after_failed_write(conv["awb"], outcome, action, status, lang)
+    store.update_conversation(cid, state, outcome, lang)
     replies = [guard(r) for r in replies]  # M6: no refund/discount promises ever go out
     for r in replies:
         store.add_message(cid, "agent", r)
     return {"messages": [{"text": r} for r in replies]}
+
+
+def after_failed_write(awb: str, outcome: dict, action: str, status: int | None, lang: str):
+    """The customer said yes but the TMS write failed. Never tell them it's done.
+
+    - Address refused by the TMS (400/422, usually a pincode it doesn't serve):
+      ask for the pincode again.
+    - Anything else (TMS down after all retries): hand the chat to the desk.
+    """
+    if action == "address" and status in (400, 422):
+        bad = outcome.get("pincode", "")
+        rejected = list(outcome.get("rejected_pincodes") or []) + [bad]
+        outcome = {**outcome, "pincode": "", "waiting_for": "pincode", "rejected_pincodes": rejected}
+        return [say("pincode_not_served", lang, pincode=bad)], "collecting", outcome
+    store.add_event(awb, "handed_to_ops", {"reason": f"TMS {action} write failed"})
+    return [say("write_failed", lang)], "handed_to_ops", outcome
 
 
 def run_reminders(now: float | None = None) -> dict:
