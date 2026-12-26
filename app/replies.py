@@ -128,6 +128,12 @@ T = {
         "hi": "कौन सा दिन ठीक है: आज, कल या परसों?",
         "ta": "எந்த நாள் வசதி: இன்று, நாளை அல்லது நாளை மறுநாள்?",
     },
+    "day_out_of_range": {
+        "en": "We can deliver today or in the next 3 days, but not on Sunday. Which day works: today, tomorrow or the day after?",
+        "hinglish": "Hum aaj se agle 3 din tak deliver kar sakte hain, Sunday ko nahi. Kaunsa din theek hai: aaj, kal ya parso?",
+        "hi": "हम आज से अगले 3 दिन तक डिलीवरी कर सकते हैं, रविवार को नहीं। कौन सा दिन ठीक है: आज, कल या परसों?",
+        "ta": "இன்று முதல் அடுத்த 3 நாட்களுக்குள் டெலிவரி செய்ய முடியும், ஞாயிறு அன்று இல்லை. எந்த நாள் வசதி: இன்று, நாளை அல்லது நாளை மறுநாள்?",
+    },
     "ask_slot": {
         "en": "Morning, afternoon or evening?",
         "hinglish": "Subah, dopahar ya shaam?",

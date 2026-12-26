@@ -46,9 +46,19 @@ PREPAID = re.compile(r"(prepaid|pay online|online pay|upi|payment link|ऑनल
 
 # longest phrases first, so "naalai marunaal" wins over "naalai"
 DAY_WORDS = [
-    (2, ["day after tomorrow", "parso", "parson", "परसों", "நாளை மறுநாள்"]),
+    (2, ["day after tomorrow", "day after", "dayafter", "day-after", "parso", "parson", "परसों", "நாளை மறுநாள்"]),
     (0, ["today", "aaj", "आज", "இன்று"]),
-    (1, ["tomorrow", "kal", "कल", "நாளை"]),
+    (1, ["tomorrow", "tmrw", "tmr", "tomo", "kal", "कल", "நாளை"]),
+]
+# Monday=0 ... Sunday=6, as date.weekday() counts them
+WEEKDAYS = [
+    (0, ["monday", "somvar", "सोमवार", "திங்கள்"]),
+    (1, ["tuesday", "tue", "tues", "mangalvar", "मंगलवार", "செவ்வாய்"]),
+    (2, ["wednesday", "wed", "budhvar", "बुधवार", "புதன்"]),
+    (3, ["thursday", "thu", "thur", "thurs", "guruvar", "veervar", "गुरुवार", "வியாழன்"]),
+    (4, ["friday", "fri", "shukravar", "शुक्रवार", "வெள்ளி"]),
+    (5, ["saturday", "shanivar", "शनिवार", "சனி"]),
+    (6, ["sunday", "ravivar", "इतवार", "रविवार", "ஞாயிறு"]),
 ]
 SLOT_WORDS = {
     "morning": ["morning", "subah", "सुबह", "காலை"],
@@ -99,6 +109,25 @@ def day_offset(text: str) -> int | None:
     return None
 
 
+def _today():
+    return datetime.now(IST).date()
+
+
+def _has_word(low: str, w: str) -> bool:
+    if w.isascii():
+        return bool(re.search(r"(^|\W)" + re.escape(w) + r"(\W|$)", low))
+    return w in low  # Hindi and Tamil day names often carry a suffix (திங்கள்கிழமை, सोमवार को)
+
+
+def weekday_offset(text: str) -> int | None:
+    """Days from today until a named weekday ("monday" on a Saturday -> 2)."""
+    low = text.lower()
+    for idx, words in WEEKDAYS:
+        if any(_has_word(low, w) for w in words):
+            return (idx - _today().weekday()) % 7
+    return None
+
+
 def slot(text: str) -> str | None:
     low = text.lower()
     for name, words in SLOT_WORDS.items():
@@ -109,7 +138,7 @@ def slot(text: str) -> str | None:
 
 def to_date(offset: int) -> str:
     """TMS rule: today to 3 days ahead (IST), never Sunday. Sunday moves to Monday."""
-    d = datetime.now(IST).date() + timedelta(days=max(0, min(int(offset), 3)))
+    d = _today() + timedelta(days=max(0, min(int(offset), 3)))
     if d.weekday() == 6:
         d += timedelta(days=1)
     return d.isoformat()
@@ -276,6 +305,17 @@ def step(conv: dict, text: str, check_pincode=None) -> tuple[list[str], str, dic
         return address_step(conv, t, lang, outcome, check_pincode)
 
     off, sl = day_offset(t), slot(t)
+    if off is None:
+        wd = weekday_offset(t)
+        if wd is not None:
+            if wd > 3 or (_today() + timedelta(days=wd)).weekday() == 6:
+                # a named day outside the TMS window: say what we can do, keep the slot
+                if sl in SLOT_WORDS:
+                    outcome = {**outcome, "action": "reattempt", "slot": sl}
+                outcome.pop("date", None)
+                outcome.pop("day_offset", None)
+                return [say("day_out_of_range", lang)], "collecting", outcome, None
+            off = wd
     if off is None and sl is None:
         # 4. Rules couldn't tell: ask the AI model (phone numbers masked inside llm.py)
         guess = llm.understand(t, reason)
