@@ -80,6 +80,12 @@ T = {
         "hi": "धन्यवाद। अभी हम इसे सिस्टम में सेव नहीं कर पाए, इसलिए हमारी टीम इसे पूरा करके आपसे संपर्क करेगी।",
         "ta": "நன்றி. இப்போது இதை எங்கள் அமைப்பில் சேமிக்க முடியவில்லை, எனவே எங்கள் குழு இதை முடித்து உங்களைத் தொடர்பு கொள்ளும்.",
     },
+    "no_prepaid": {
+        "en": "Sorry, {brand} doesn't offer online payment for this order. We can deliver again at a time that suits you. When should we come?",
+        "hinglish": "Maaf kijiye, {brand} is order par online payment nahi deta. Hum aapke time par dobara deliver kar sakte hain. Kab aayein?",
+        "hi": "माफ़ कीजिए, {brand} इस ऑर्डर पर ऑनलाइन भुगतान की सुविधा नहीं देता। हम आपके समय पर दोबारा डिलीवरी कर सकते हैं। कब आएँ?",
+        "ta": "மன்னிக்கவும், {brand} இந்த ஆர்டருக்கு ஆன்லைன் கட்டண வசதி தரவில்லை. உங்களுக்கு வசதியான நேரத்தில் மீண்டும் டெலிவரி செய்யலாம். எப்போது வரலாம்?",
+    },
     "already_done": {
         "en": "Your delivery is already updated. Thank you.",
         "hinglish": "Aapki delivery pehle hi update ho chuki hai. Dhanyavaad.",

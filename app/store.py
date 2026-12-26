@@ -32,19 +32,19 @@ class Store:
         # ndr_city added Dec 23: the city on the NDR, used when the pincode check gives none
         # resolved_at added Dec 24, for the time-to-resolve metric
         for col in ("reminders_sent INTEGER DEFAULT 0", "last_agent_at REAL", "last_customer_at REAL",
-                    "ndr_city TEXT", "resolved_at REAL"):
+                    "ndr_city TEXT", "resolved_at REAL", "brand TEXT"):
             try:
                 self.db.execute(f"ALTER TABLE conversations ADD COLUMN {col}")
             except sqlite3.OperationalError:
                 pass  # column already there
         self.db.commit()
 
-    def new_conversation(self, awb: str, reason: str, language: str, city: str = "") -> str:
+    def new_conversation(self, awb: str, reason: str, language: str, city: str = "", brand: str = "") -> str:
         cid = uuid.uuid4().hex[:12]
         now = time.time()
         self.db.execute("INSERT INTO conversations (id, awb, reason, language, state, outcome, "
-                        "human_takeover, created_at, updated_at, ndr_city) VALUES (?,?,?,?,?,?,0,?,?,?)",
-                        (cid, awb, reason, language, "started", None, now, now, city))
+                        "human_takeover, created_at, updated_at, ndr_city, brand) VALUES (?,?,?,?,?,?,0,?,?,?,?)",
+                        (cid, awb, reason, language, "started", None, now, now, city, brand))
         self.db.commit()
         return cid
 
@@ -107,12 +107,12 @@ class Store:
 
     # ---- ops console (added Dec 24) ------------------------------------------
     def list_conversations(self, state: str = "", reason: str = "", language: str = "",
-                           awb: str = "", takeover: str = "", limit: int = 200) -> list[dict]:
+                           awb: str = "", takeover: str = "", limit: int = 200, brand: str = "") -> list[dict]:
         """Newest first, with the last message, for the ops console list."""
         sql = ("SELECT c.*, (SELECT text FROM messages m WHERE m.conversation_id=c.id "
                "ORDER BY m.id DESC LIMIT 1) AS last_text FROM conversations c WHERE 1=1")
         args: list = []
-        for col, val in (("state", state), ("reason", reason), ("language", language)):
+        for col, val in (("state", state), ("reason", reason), ("language", language), ("brand", brand)):
             if val:
                 sql += f" AND c.{col}=?"
                 args.append(val)

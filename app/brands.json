@@ -1,0 +1,9 @@
+{
+  "_note": "Per-brand settings (G2). The values below are examples for the pilot, to be confirmed with each brand. Any brand not listed uses default.",
+  "default": {"allow_prepaid": true, "reminder_after_min": null},
+  "brands": {
+    "Wakefit": {"reminder_after_min": 60},
+    "Lenskart Lite": {"allow_prepaid": false},
+    "boAt": {"reminder_after_min": 90}
+  }
+}

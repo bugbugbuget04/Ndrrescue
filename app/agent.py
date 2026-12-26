@@ -23,7 +23,7 @@ unserviceable pincode is never written; the customer is asked for another.
 import re
 from datetime import datetime, timedelta, timezone
 
-from app import llm
+from app import brands, llm
 from app.replies import say
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -195,8 +195,29 @@ def address_step(conv: dict, text: str, lang: str, outcome: dict, check_pincode=
             "confirming", outcome, None)
 
 
-def greeting(reason: str, name: str, lang: str) -> str:
-    return say("greet_" + reason, lang, name=name or "")
+# where the brand goes in each language's greeting (G2)
+BRAND_IN_GREETING = {
+    "en": ("this is Dellivery", "this is Dellivery, delivering your {brand} order"),
+    "hinglish": ("Dellivery se message hai", "Dellivery se message hai, aapke {brand} order ke baare mein"),
+    "hi": ("यह Dellivery है", "यह Dellivery है, आपके {brand} ऑर्डर के बारे में"),
+    "ta": ("இது Dellivery", "இது Dellivery, உங்கள் {brand} ஆர்டர் பற்றி"),
+}
+
+
+def greeting(reason: str, name: str, lang: str, brand: str = "") -> str:
+    text = say("greet_" + reason, lang, name=name or "")
+    if brand and lang in BRAND_IN_GREETING:
+        old, new = BRAND_IN_GREETING[lang]
+        text = text.replace(old, new.format(brand=brand), 1)
+    return text
+
+
+def prepaid_reply(conv: dict, lang: str, outcome: dict):
+    """Offers the switch to online payment only if the brand allows it (G2)."""
+    cfg = brands.settings(conv.get("brand"))
+    if not cfg["allow_prepaid"]:
+        return [say("no_prepaid", lang, brand=cfg["name"] or "This brand")], "collecting", outcome, None
+    return [say("confirm_prepaid", lang)], "confirming", {"action": "prepaid"}, None
 
 
 def step(conv: dict, text: str, check_pincode=None) -> tuple[list[str], str, dict, str | None]:
@@ -244,8 +265,7 @@ def step(conv: dict, text: str, check_pincode=None) -> tuple[list[str], str, dic
         outcome = {"action": "rto", "reason": "customer does not want the order"}
         return [say("confirm_rto", lang)], "confirming", outcome, None
     if PREPAID.search(t):
-        outcome = {"action": "prepaid"}
-        return [say("confirm_prepaid", lang)], "confirming", outcome, None
+        return prepaid_reply(conv, lang, outcome)
 
     if OFF_TOPIC.search(t) and not re.search(r"\d", t):
         return [say("redirect", lang)], state, outcome, None
@@ -268,7 +288,7 @@ def step(conv: dict, text: str, check_pincode=None) -> tuple[list[str], str, dic
             outcome = {"action": "rto", "reason": "customer does not want the order"}
             return [say("confirm_rto", lang)], "confirming", outcome, None
         if intent == "prepaid":
-            return [say("confirm_prepaid", lang)], "confirming", {"action": "prepaid"}, None
+            return prepaid_reply(conv, lang, outcome)
         if intent == "reschedule":
             off, sl = guess.get("day_offset"), guess.get("slot")
         elif intent == "off_topic" or (intent is None and not re.search(

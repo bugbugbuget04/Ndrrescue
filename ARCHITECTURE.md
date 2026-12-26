@@ -15,6 +15,7 @@ Files -
 - app/agent.py: the conversation logic, free of network calls (the pincode check is passed in), so it can be tested on its own.
 - app/replies.py: every customer-facing line, in English, Hinglish, Hindi (Devanagari) and Tamil, plus guard(), which blocks refund, discount and free-delivery promises on every outgoing message, the desk's included.
 - app/llm.py: the Gemini call, masking and token counting.
+- app/brands.py and app/brands.json: per-brand settings (brand name in the greeting, whether online payment may be offered, reminder wait).
 - app/store.py: SQLite tables for conversations, messages and the timeline, plus the console list and metrics.
 - app/main.py: the web app. AccioJob's test hooks (/api/eval/*), the ops console API (/api/ops/*, behind a login), the jobs, the demo chat and the cost metrics.
 - app/static/ops.html and chat.html: the console and the demo chat, plain HTML and JavaScript. Customer text is always set as plain text, never as HTML.

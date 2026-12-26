@@ -44,10 +44,11 @@
     <option value="hinglish">Hinglish</option><option value="hi">Hindi</option><option value="ta">Tamil</option></select>
   <select id="f-takeover"><option value="">Bot and desk</option><option value="1">Desk has it</option>
     <option value="0">Bot has it</option></select>
+  <input id="f-brand" placeholder="Brand">
   <input id="f-awb" placeholder="Search AWB">
 </section>
 <main>
-  <table><thead><tr><th>AWB</th><th>Reason</th><th>Lang</th><th>State</th><th>Last message</th></tr></thead>
+  <table><thead><tr><th>AWB</th><th>Brand</th><th>Reason</th><th>Lang</th><th>State</th><th>Last message</th></tr></thead>
     <tbody id="rows"></tbody></table>
   <section id="detail"><p class="muted">Pick a conversation to see it.</p></section>
 </main>
@@ -76,13 +77,13 @@ async function loadMetrics() {
 
 async function loadList() {
   const q = new URLSearchParams({ state: $("f-state").value, reason: $("f-reason").value,
-    language: $("f-language").value, takeover: $("f-takeover").value, awb: $("f-awb").value });
+    language: $("f-language").value, takeover: $("f-takeover").value, awb: $("f-awb").value, brand: $("f-brand").value });
   const data = await api("/api/ops/conversations?" + q);
   $("rows").replaceChildren(...data.conversations.map((c) => {
     const tr = el("tr", undefined, "row" + (c.id === selected ? " sel" : ""));
     const state = el("td"); state.append(el("span", c.state, "pill"));
     if (c.human_takeover) state.append(" ", el("span", "desk", "pill human"));
-    tr.append(el("td", c.awb), el("td", c.reason), el("td", c.language), state, el("td", (c.last_text || "").slice(0, 60)));
+    tr.append(el("td", c.awb), el("td", c.brand), el("td", c.reason), el("td", c.language), state, el("td", (c.last_text || "").slice(0, 60)));
     tr.onclick = () => { selected = c.id; loadDetail(); loadList(); };
     return tr;
   }));
@@ -96,7 +97,7 @@ async function loadDetail() {
   const old = box.querySelector("form input");  // keep what the desk agent is typing across refreshes
   const draft = old ? old.value : "", hadFocus = old && old === document.activeElement;
   const head = el("div");
-  head.append(el("strong", c.awb + "  "), el("span", c.reason + " · " + c.language + " · " + c.state, "muted"));
+  head.append(el("strong", c.awb + "  "), el("span", (c.brand ? c.brand + " · " : "") + c.reason + " · " + c.language + " · " + c.state, "muted"));
   const actions = el("div");
   const toggle = el("button", c.human_takeover ? "Hand back to bot" : "Take over", c.human_takeover ? "" : "primary");
   toggle.onclick = async () => { await api(`/api/ops/conversations/${selected}/${c.human_takeover ? "release" : "takeover"}`, { method: "POST" }); refresh(); };
@@ -125,6 +126,7 @@ async function loadDetail() {
 function refresh() { loadMetrics().catch(console.error); loadList().catch(console.error); loadDetail().catch(console.error); }
 ["f-state", "f-reason", "f-language", "f-takeover"].forEach((id) => $(id).onchange = refresh);
 $("f-awb").oninput = refresh;
+$("f-brand").oninput = refresh;
 refresh();
 setInterval(refresh, 5000);
 </script>

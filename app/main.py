@@ -15,7 +15,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from pydantic import BaseModel
 
-from app import agent, llm
+from app import agent, brands, llm
 from app.llm import mask
 from app.replies import guard, say
 from app.store import Store
@@ -104,11 +104,12 @@ def eval_start(req: StartReq):
     reason = ndr.get("reason_code") or ndr.get("reason", "")
     customer = ndr.get("customer") or {}
     city = (ndr.get("address") or {}).get("city", "")
-    cid = store.new_conversation(req.awb, reason, customer.get("preferred_language") or "en", city)
+    brand = ndr.get("brand") or ""
+    cid = store.new_conversation(req.awb, reason, customer.get("preferred_language") or "en", city, brand)
     KEYS[cid] = req.tms_api_key
     store.add_event(req.awb, "ndr_received", {"reason": reason})
     text = guard(agent.greeting(reason, customer.get("name", ""),
-                                customer.get("preferred_language") or "en"))
+                                customer.get("preferred_language") or "en", brand))
     store.add_message(cid, "agent", text)
     return {"conversation_id": cid, "messages": [{"text": text}]}
 
@@ -173,7 +174,12 @@ def run_reminders(now: float | None = None) -> dict:
     """
     now = now or time.time()
     reminded, handed = [], []
-    for conv in store.waiting_on_customer(now - REMINDER_AFTER_MIN * 60):
+    waits = [REMINDER_AFTER_MIN] + [b.get("reminder_after_min") for b in (brands.CONFIG.get("brands") or {}).values()]
+    shortest = min(w for w in waits if w)
+    for conv in store.waiting_on_customer(now - shortest * 60):
+        wait = brands.settings(conv.get("brand")).get("reminder_after_min") or REMINDER_AFTER_MIN
+        if conv["last_agent_at"] >= now - wait * 60:
+            continue  # this brand waits longer before its reminder (G2)
         if conv["reminders_sent"]:
             store.set_state(conv["id"], "handed_to_ops")
             store.add_event(conv["awb"], "handed_to_ops", {"reason": "no reply after reminder"})
@@ -215,7 +221,8 @@ def require_ops(creds: HTTPBasicCredentials = Depends(security)) -> str:
 
 def console_row(c: dict) -> dict:
     """What the list shows. Phone numbers are masked; the desk sees the rest."""
-    return {"id": c["id"], "awb": c["awb"], "reason": c["reason"], "language": c["language"],
+    return {"id": c["id"], "awb": c["awb"], "brand": c.get("brand") or "", "reason": c["reason"],
+            "language": c["language"],
             "state": c["state"], "human_takeover": bool(c["human_takeover"]),
             "action": (c.get("outcome") or {}).get("action"), "updated_at": c["updated_at"],
             "last_text": mask(c.get("last_text") or "")}
@@ -232,8 +239,8 @@ def ops_page(user: str = Depends(require_ops)):
 
 @app.get("/api/ops/conversations")
 def ops_list(state: str = "", reason: str = "", language: str = "", awb: str = "",
-             takeover: str = "", user: str = Depends(require_ops)):
-    rows = store.list_conversations(state, reason, language, awb, takeover)
+             takeover: str = "", brand: str = "", user: str = Depends(require_ops)):
+    rows = store.list_conversations(state, reason, language, awb, takeover, brand=brand)
     return {"conversations": [console_row(c) for c in rows]}
 
 
@@ -321,9 +328,10 @@ def poll_ndr_feed(tms: TMSClient | None = None, limit: int = 50) -> dict:
         reason = ndr.get("reason_code") or ndr.get("reason", "")
         customer = ndr.get("customer") or {}
         lang = customer.get("preferred_language") or "en"
-        cid = store.new_conversation(awb, reason, lang, (ndr.get("address") or {}).get("city", ""))
+        brand = ndr.get("brand") or ""
+        cid = store.new_conversation(awb, reason, lang, (ndr.get("address") or {}).get("city", ""), brand)
         store.add_event(awb, "ndr_received", {"reason": reason, "source": "poll"})
-        store.add_message(cid, "agent", guard(agent.greeting(reason, customer.get("name", ""), lang)))
+        store.add_message(cid, "agent", guard(agent.greeting(reason, customer.get("name", ""), lang, brand)))
         started.append(cid)
         if len(started) >= limit:  # keeps one run inside the 30-requests-a-minute budget
             break
