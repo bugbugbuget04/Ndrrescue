@@ -91,3 +91,9 @@ def test_poller_greets_with_the_brand(monkeypatch):
     cid = main.poll_ndr_feed(tms=Feed())["started"][0]
     assert "Plum" in s.messages(cid)[0]["text"]
     assert json.loads(json.dumps(s.get_conversation(cid)))["brand"] == "Plum"
+
+
+def test_bare_link_opens_the_demo_chat(monkeypatch):
+    monkeypatch.setattr(main, "EVAL_ON", True)
+    r = main.home()
+    assert r.status_code == 307 and r.headers["location"] == "/chat"

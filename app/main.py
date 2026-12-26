@@ -11,7 +11,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from pydantic import BaseModel
 
@@ -86,6 +86,12 @@ class MsgReq(BaseModel):
 
 # conversation_id -> TMS key used for it (kept in memory; fine for the tests)
 KEYS: dict[str, str] = {}
+
+
+@app.get("/")
+def home():
+    """The bare live link opens the demo chat, so a visitor never lands on "Not Found"."""
+    return RedirectResponse(url="/chat" if EVAL_ON else "/health", status_code=307)
 
 
 @app.get("/health")
