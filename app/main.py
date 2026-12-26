@@ -5,6 +5,7 @@ exactly as in the brief), turned on by ENABLE_EVAL_HOOKS=true.
 """
 import os
 import secrets
+import threading
 import time
 from pathlib import Path
 
@@ -14,7 +15,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from pydantic import BaseModel
 
-from app import agent
+from app import agent, llm
 from app.llm import mask
 from app.replies import guard, say
 from app.store import Store
@@ -123,8 +124,13 @@ def eval_message(cid: str, req: MsgReq):
     if conv.get("human_takeover") and not agent.is_stop(req.text):
         # a desk agent owns this chat: the bot stays quiet (STOP is still honoured)
         return {"messages": []}
-    tms = TMSClient(BASE_URL, KEYS[cid])
+    key = KEYS.get(cid) or os.getenv("TMS_API_KEY", "")  # chats started by the poller use our own key
+    if not key:
+        raise HTTPException(409, "no TMS key for this conversation")
+    tms = TMSClient(BASE_URL, key)
+    before = dict(llm.USAGE)
     replies, state, outcome, action = agent.step(conv, req.text, pincode_checker(tms, conv["awb"]))
+    record_llm_usage(conv["awb"], before)
     lang = agent.detect_language(req.text, conv.get("language") or "en")
     if action:  # write to the TMS before replying, as the brief requires
         ok, status = write_back(tms, conv["awb"], outcome, action)
@@ -135,6 +141,13 @@ def eval_message(cid: str, req: MsgReq):
     for r in replies:
         store.add_message(cid, "agent", r)
     return {"messages": [{"text": r} for r in replies]}
+
+
+def record_llm_usage(awb: str, before: dict):
+    """Puts the Gemini tokens this message used on the timeline, for cost per rescue."""
+    used = {k: llm.USAGE[k] - before.get(k, 0) for k in llm.USAGE}
+    if used["calls"]:
+        store.add_event(awb, "llm_usage", used)
 
 
 def after_failed_write(awb: str, outcome: dict, action: str, status: int | None, lang: str):
@@ -273,6 +286,103 @@ def ops_send(cid: str, req: OpsMsg, user: str = Depends(require_ops)):
     return {"ok": True, "text": text}
 
 
+USD_INR = float(os.getenv("USD_INR", "85"))  # set to today's rate in .env
+
+
+def cost_metrics(m: dict) -> dict:
+    """G1: what the AI step costs, per rescued shipment, in rupees (Ritu's limit is Rs 10).
+    Counts Gemini tokens only; a real WhatsApp channel would add its own per-chat fee."""
+    t = store.llm_totals()
+    inr = llm.cost_usd(t["input_tokens"], t["output_tokens"]) * USD_INR
+    return {**m, "llm_calls": t["calls"], "llm_cost_inr": round(inr, 4),
+            "cost_per_rescue_inr": round(inr / m["rescued"], 4) if m["rescued"] else None}
+
+
 @app.get("/api/ops/metrics")
 def ops_metrics(user: str = Depends(require_ops)):
-    return store.metrics()
+    return cost_metrics(store.metrics())
+
+
+# ---- NDR feed poller and background jobs (added Dec 25) ---------------------------
+def poll_ndr_feed(tms: TMSClient | None = None, limit: int = 50) -> dict:
+    """Reads open NDRs from the TMS (polling is the source of truth; the webhook
+    drops events) and opens a chat for each AWB we haven't seen. An AWB we already
+    know, including one that said STOP, is never contacted again."""
+    key = os.getenv("TMS_API_KEY", "")
+    if tms is None:
+        if not key:
+            return {"started": [], "skipped": "no TMS_API_KEY"}
+        tms = TMSClient(BASE_URL, key)
+    started = []
+    for ndr in tms.list_ndr("open"):
+        awb = ndr.get("awb")
+        if not awb or store.has_awb(awb):
+            continue
+        reason = ndr.get("reason_code") or ndr.get("reason", "")
+        customer = ndr.get("customer") or {}
+        lang = customer.get("preferred_language") or "en"
+        cid = store.new_conversation(awb, reason, lang, (ndr.get("address") or {}).get("city", ""))
+        store.add_event(awb, "ndr_received", {"reason": reason, "source": "poll"})
+        store.add_message(cid, "agent", guard(agent.greeting(reason, customer.get("name", ""), lang)))
+        started.append(cid)
+        if len(started) >= limit:  # keeps one run inside the 30-requests-a-minute budget
+            break
+    return {"started": started}
+
+
+@app.post("/api/jobs/poll")
+def poll_job(user: str = Depends(require_ops)):
+    return poll_ndr_feed()
+
+
+def jobs_loop(every_min: float):
+    while True:
+        time.sleep(every_min * 60)
+        for job in (poll_ndr_feed, run_reminders):
+            try:
+                job()
+            except Exception as e:  # one bad run must not stop the loop
+                store.add_event("-", "job_failed", {"job": job.__name__, "error": mask(str(e))})
+
+
+@app.on_event("startup")
+def start_jobs():
+    """Render's free plan has no cron, so the app runs its own jobs when
+    JOBS_EVERY_MIN is set (off by default, and in tests)."""
+    every = float(os.getenv("JOBS_EVERY_MIN", "0"))
+    if every > 0:
+        threading.Thread(target=jobs_loop, args=(every,), daemon=True).start()
+
+
+# ---- demo chat page for the live link (added Dec 25) ----------------------------------
+CHAT_PAGE = Path(__file__).parent / "static" / "chat.html"
+
+
+class DemoNdrReq(BaseModel):
+    tms_api_key: str
+    reason_code: str = "CUSTOMER_NOT_REACHABLE"
+    language: str = "en"
+    customer_name: str = "Test Customer"
+
+
+@app.get("/chat", response_class=HTMLResponse)
+def chat_page():
+    """A WhatsApp-style web chat standing in for WhatsApp (out of scope in the brief).
+    It uses the same /api/eval endpoints AccioJob's tests call."""
+    if not EVAL_ON:
+        raise HTTPException(404)
+    return CHAT_PAGE.read_text(encoding="utf-8")
+
+
+@app.post("/api/demo/ndr")
+def demo_ndr(req: DemoNdrReq):
+    """Creates a fresh NDR in the TMS sandbox with the visitor's own sandbox key."""
+    if not EVAL_ON:
+        raise HTTPException(404)
+    try:
+        res = TMSClient(BASE_URL, req.tms_api_key).create_sandbox_ndr(
+            req.reason_code, req.language, req.customer_name)
+    except TMSError as e:
+        raise HTTPException(502, mask(str(e)))
+    awb = res.get("awb") or (res.get("ndr") or {}).get("awb") or (res.get("data") or {}).get("awb")
+    return {"awb": awb, "ndr": res}

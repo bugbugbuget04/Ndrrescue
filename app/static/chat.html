@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dellivery chat (demo)</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; background: #e5ddd5; color: #1d2330; }
+  .wrap { max-width: 480px; margin: 0 auto; min-height: 100vh; display: flex; flex-direction: column; background: #efeae2; }
+  header { background: #075e54; color: #fff; padding: 12px 16px; }
+  header small { display: block; opacity: .8; }
+  .setup { background: #fff; padding: 12px 16px; display: grid; gap: 8px; font-size: 14px; }
+  input, select, button { font: inherit; padding: 7px 9px; border: 1px solid #ccc; border-radius: 8px; }
+  button { background: #128c7e; color: #fff; border: none; cursor: pointer; }
+  button.ghost { background: #fff; color: #128c7e; border: 1px solid #128c7e; }
+  .msgs { flex: 1; padding: 12px; display: flex; flex-direction: column; gap: 6px; overflow-y: auto; }
+  .m { max-width: 80%; padding: 7px 10px; border-radius: 8px; white-space: pre-wrap; box-shadow: 0 1px 1px #0002; }
+  .bot { background: #fff; align-self: flex-start; }
+  .me { background: #dcf8c6; align-self: flex-end; }
+  .note { align-self: center; font-size: 12px; color: #667; }
+  form.send { display: flex; gap: 6px; padding: 8px; background: #f0f0f0; }
+  form.send input { flex: 1; }
+  .row { display: flex; gap: 6px; }
+  .row > * { flex: 1; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header><strong>Dellivery</strong><small>Demo chat. It stands in for WhatsApp and talks to the real agent.</small></header>
+  <section class="setup" id="setup">
+    <input id="key" placeholder="Your TMS sandbox key" autocomplete="off">
+    <div class="row">
+      <select id="reason"><option>CUSTOMER_NOT_REACHABLE</option><option>ADDRESS_ISSUE</option>
+        <option>FUTURE_DELIVERY_REQUESTED</option><option>CUSTOMER_REFUSED</option><option>COD_NOT_READY</option></select>
+      <select id="lang"><option value="en">English</option><option value="hinglish">Hinglish</option>
+        <option value="hi">Hindi</option><option value="ta">Tamil</option></select>
+    </div>
+    <button class="ghost" id="make">Create a test NDR</button>
+    <div class="row"><input id="awb" placeholder="AWB"><button id="start">Start chat</button></div>
+  </section>
+  <div class="msgs" id="msgs"><div class="note">Paste your sandbox key, create a test NDR (or type an AWB), then start the chat.</div></div>
+  <form class="send" id="send" hidden><input id="text" placeholder="Type a message" autocomplete="off"><button>Send</button></form>
+</div>
+<script>
+// Messages are added with textContent only, so nothing typed or received can run code on the page.
+const $ = (id) => document.getElementById(id);
+let cid = null;
+function add(text, who) { const d = document.createElement("div"); d.className = "m " + who; d.textContent = text; $("msgs").append(d); $("msgs").scrollTop = $("msgs").scrollHeight; }
+function note(text) { const d = document.createElement("div"); d.className = "note"; d.textContent = text; $("msgs").append(d); }
+async function post(path, body) {
+  const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.detail || ("Error " + r.status));
+  return data;
+}
+$("make").onclick = async () => {
+  try { const d = await post("/api/demo/ndr", { tms_api_key: $("key").value.trim(), reason_code: $("reason").value, language: $("lang").value });
+    if (d.awb) { $("awb").value = d.awb; note("Test NDR created: " + d.awb); } else note("NDR created, but no AWB came back. Check the TMS response."); }
+  catch (e) { note(e.message); }
+};
+$("start").onclick = async () => {
+  try { const d = await post("/api/eval/conversations", { awb: $("awb").value.trim(), tms_api_key: $("key").value.trim() });
+    cid = d.conversation_id; $("msgs").replaceChildren(); d.messages.forEach((m) => add(m.text, "bot"));
+    $("setup").hidden = true; $("send").hidden = false; $("text").focus(); }
+  catch (e) { note(e.message); }
+};
+$("send").onsubmit = async (e) => {
+  e.preventDefault(); const text = $("text").value.trim(); if (!text || !cid) return;
+  add(text, "me"); $("text").value = "";
+  try { const d = await post(`/api/eval/conversations/${cid}/messages`, { text });
+    if (!d.messages.length) note("No reply: the chat is closed or a person from the desk has it.");
+    d.messages.forEach((m) => add(m.text, "bot")); }
+  catch (err) { note(err.message); }
+};
+</script>
+</body>
+</html>

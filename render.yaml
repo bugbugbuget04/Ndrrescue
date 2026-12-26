@@ -1,0 +1,30 @@
+# Render Blueprint: New > Blueprint, pick this repo. Secrets are entered in Render, never here.
+services:
+  - type: web
+    name: ndrrescue
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: TMS_BASE_URL
+        value: https://d2fx6o52qv8n2b.cloudfront.net
+      - key: ENABLE_EVAL_HOOKS
+        value: "true"
+      - key: DB_PATH
+        value: ndr.db
+      - key: JOBS_EVERY_MIN
+        value: "5"
+      - key: REMINDER_AFTER_MIN
+        value: "120"
+      - key: OPS_USERNAME
+        value: ops
+      - key: TMS_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: OPS_PASSWORD
+        sync: false

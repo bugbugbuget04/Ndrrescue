@@ -132,6 +132,19 @@ class Store:
             out.append(c)
         return out
 
+    def has_awb(self, awb: str) -> bool:
+        return self.db.execute("SELECT 1 FROM conversations WHERE awb=? LIMIT 1", (awb,)).fetchone() is not None
+
+    def llm_totals(self) -> dict:
+        """Gemini tokens used, summed from the llm_usage timeline events (added Dec 25)."""
+        calls = inp = out = 0
+        for (detail,) in self.db.execute("SELECT detail FROM timeline WHERE event='llm_usage'"):
+            d = json.loads(detail)
+            calls += d.get("calls", 0)
+            inp += d.get("input_tokens", 0)
+            out += d.get("output_tokens", 0)
+        return {"calls": calls, "input_tokens": inp, "output_tokens": out}
+
     def set_takeover(self, cid: str, on: bool):
         self.db.execute("UPDATE conversations SET human_takeover=?, updated_at=? WHERE id=?",
                         (1 if on else 0, time.time(), cid))

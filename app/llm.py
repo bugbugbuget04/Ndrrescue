@@ -14,7 +14,12 @@ import re
 
 import httpx
 
-MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash-lite")
+# USD per 1M tokens. Defaults are Google's paid-tier prices for 2.5 Flash-Lite as
+# shown on the Gemini API pricing page on Dec 25, 2026. Set your own in .env if
+# you change the model; the free tier costs nothing.
+PRICE_IN = float(os.getenv("GEMINI_INPUT_USD_PER_M", "0.10"))
+PRICE_OUT = float(os.getenv("GEMINI_OUTPUT_USD_PER_M", "0.40"))
 URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 USAGE = {"calls": 0, "input_tokens": 0, "output_tokens": 0}
 
@@ -39,14 +44,25 @@ def api_key() -> str:
     return os.getenv("GEMINI_API_KEY") or os.getenv("LLM_API_KEY") or ""
 
 
+def cost_usd(input_tokens: int, output_tokens: int) -> float:
+    return input_tokens / 1e6 * PRICE_IN + output_tokens / 1e6 * PRICE_OUT
+
+
+def build_body(text: str, reason: str) -> dict:
+    """The request sent to Gemini. Thinking is switched off (budget 0): labelling
+    one short message doesn't need it, and thinking tokens are billed as output."""
+    return {
+        "contents": [{"parts": [{"text": PROMPT.format(reason=reason, text=mask(text))}]}],
+        "generationConfig": {"temperature": 0, "responseMimeType": "application/json",
+                             "thinkingConfig": {"thinkingBudget": 0}},
+    }
+
+
 def understand(text: str, reason: str, http: httpx.Client | None = None) -> dict | None:
     key = api_key()
     if not key:
         return None
-    body = {
-        "contents": [{"parts": [{"text": PROMPT.format(reason=reason, text=mask(text))}]}],
-        "generationConfig": {"temperature": 0, "responseMimeType": "application/json"},
-    }
+    body = build_body(text, reason)
     try:
         client = http or httpx.Client(timeout=10)
         r = client.post(URL.format(model=MODEL), json=body, headers={"x-goog-api-key": key})
@@ -55,7 +71,7 @@ def understand(text: str, reason: str, http: httpx.Client | None = None) -> dict
         meta = data.get("usageMetadata", {})
         USAGE["calls"] += 1
         USAGE["input_tokens"] += meta.get("promptTokenCount", 0)
-        USAGE["output_tokens"] += meta.get("candidatesTokenCount", 0)
+        USAGE["output_tokens"] += meta.get("candidatesTokenCount", 0) + meta.get("thoughtsTokenCount", 0)
         out = json.loads(data["candidates"][0]["content"]["parts"][0]["text"])
     except (httpx.HTTPError, KeyError, IndexError, ValueError):
         return None  # model down or odd answer: the rules' reply is used instead

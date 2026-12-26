@@ -156,6 +156,11 @@ class TMSClient:
             return None
         return read_serviceability(data)
 
+    def create_sandbox_ndr(self, reason_code: str, language: str, customer_name: str) -> dict:
+        """Sandbox only: makes a fresh test NDR (used by the demo chat page)."""
+        return self._request("POST", "/v1/sandbox/ndr", json_body={
+            "reason_code": reason_code, "language": language, "customer_name": customer_name})
+
     # ---- writes (all idempotent) ----------------------------------------
     def reattempt(self, awb: str, date: str, slot: str, note: str = ""):
         return self._write(awb, "reattempt", {"date": date, "slot": slot, "note": note})

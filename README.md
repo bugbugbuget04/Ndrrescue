@@ -6,9 +6,16 @@ Setup -
 1. python -m venv .venv, then activate it
 2. pip install -r requirements.txt
 3. Copy .env.example to .env and fill in TMS_API_KEY, GEMINI_API_KEY (free key from Google AI Studio) and OPS_PASSWORD. Without a Gemini key the agent still works using rules only.
-4. uvicorn app.main:app --reload, then open http://127.0.0.1:8000/ops for the ops console
+4. uvicorn app.main:app --reload, then open http://127.0.0.1:8000/ops for the ops console and http://127.0.0.1:8000/chat for the demo chat
 5. pytest
 6. Score the agent on the 300 sample chats: python -m eval.run_eval path/to/sample_conversations.jsonl
+
+Deploy (Render) -
+1. In Render: New, Blueprint, pick this repo. render.yaml sets the build, start command and settings.
+2. Enter TMS_API_KEY, GEMINI_API_KEY and OPS_PASSWORD when Render asks. They live only in Render.
+3. The app runs the NDR poller and the reminder job every 5 minutes (JOBS_EVERY_MIN). On the free plan the app sleeps when idle and the SQLite file resets on each deploy, which is fine for the pilot.
+
+Architecture: see ARCHITECTURE.md.
 
 How the agent decides -
 Gemini only reads what the customer meant (it returns a small JSON label). It never writes what the customer sees. Every reply comes from fixed templates in English, Hinglish, Hindi and Tamil in app/replies.py, so the agent cannot promise a refund or a discount, and a person can check every reply. Rules run first because they are free and fast; Gemini is asked only when the rules can't tell. Phone numbers and long digit runs are masked before anything goes to Gemini, and address messages are never sent to it.
@@ -31,15 +38,20 @@ Feature status -
 - M4 Write-back and timeline: app/main.py and app/store.py. Failed writes are never reported to the customer as done; a refused address asks for the pincode again, an outage hands the chat to the desk.
 - M5 Ops console: /ops (app/static/ops.html, API under /api/ops). Live list refreshed every 5 seconds with filters for state, failure reason, language, desk or bot, and AWB search. Conversation view with messages and the shipment timeline. Take over and hand back: while the desk has a chat the bot stays quiet (STOP still works), and desk messages go through the same no-refund guard. Metrics: conversations, rescued, rescue rate, returned, opted out, with the desk, failed TMS writes, median minutes to resolve. Phone numbers are masked in the console.
 - M6 Safety: STOP opt-out, phone masking before Gemini and in logs, guard on every outgoing message that blocks refund, discount and free delivery promises
+- Cost per rescue (G1): Gemini tokens are logged on the timeline for every call, and the console shows the AI cost in rupees and the cost per rescued shipment (prices and the rupee rate are set in .env). Thinking is switched off for the labelling call, since thinking tokens are billed as output.
+- NDR feed poller: POST /api/jobs/poll or every JOBS_EVERY_MIN minutes. Opens a chat for each new AWB and never contacts a known one again.
+- Demo chat: /chat, a WhatsApp-style page that stands in for WhatsApp and uses the same /api/eval endpoints as AccioJob's tests. It can create a fresh test NDR in the sandbox with your own key.
 - G1 Eval: eval/run_eval.py. Dec 23, rules only: right action 300/300, right details 300/300 (day, slot, pincode, and from Dec 23 also the address line and landmark), language detected 284/300, 0 money promises. The rules were tuned on these same 300 chats, so real chats will score lower.
 - Bonus pincode check: every pincode is checked against the TMS before the address is read back or written (tests/test_day2.py)
 - Bonus native-script replies: Hindi in Devanagari and Tamil in Tamil script
 
 Test logins -
-- Ops console: username from OPS_USERNAME (default ops) and the password from OPS_PASSWORD. The login for the live link will be listed here once it's deployed.
+- Ops console: /ops, username from OPS_USERNAME (default ops) and the password from OPS_PASSWORD. The login for the live link will be listed here once it's deployed.
+- Demo chat: /chat needs no login; paste a TMS sandbox key (POST /v1/sandbox/tenants gives one).
 
 AI usage log -
 - Dec 21: starter project and discovery draft made with Claude, then read and run line by line.
 - Dec 22: used Claude to add the Gemini step (app/llm.py), the reply templates in four languages (app/replies.py), the safety guard, the reminder job and the eval script. I chose to let Gemini only label messages, never write replies, so it can't promise refunds. Tests added in tests/test_day1.py; ran pytest and the eval myself.
 - Dec 23: used Claude to add the address flow (house number, landmark and pincode over several messages), the TMS pincode check with caching, and safer write-back handling (refused address asks again, TMS outage goes to the desk). I chose to check the pincode before the read-back so the customer never confirms an address we can't deliver to. Tests added in tests/test_day2.py; ran pytest and the eval myself.
 - Dec 24: used Claude to add the ops console (list with filters, conversation view, human takeover and hand-back, metrics) and the desk login. I chose a single page with plain JavaScript instead of a frontend framework, so there's nothing extra to build or deploy, and customer text is always shown as plain text so it can't run code in the console. Tests added in tests/test_day3.py; ran pytest myself.
+- Dec 25: used Claude to add cost per rescue (token logging and rupee cost in the console), the NDR feed poller with background jobs, the demo chat page, the Render blueprint and ARCHITECTURE.md. I chose to switch off Gemini's thinking for the labelling call and default to Flash-Lite, since the job is a short label and thinking tokens are billed. Tests added in tests/test_day4.py; ran pytest myself.
