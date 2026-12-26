@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dellivery NDR desk</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; color: #1d2330; background: #f5f6f8; }
+  header { background: #1d2330; color: #fff; padding: 10px 16px; display: flex; justify-content: space-between; }
+  .metrics { display: flex; gap: 8px; padding: 10px 16px; flex-wrap: wrap; }
+  .card { background: #fff; border-radius: 8px; padding: 8px 12px; min-width: 110px; box-shadow: 0 1px 2px #0001; }
+  .card b { display: block; font-size: 20px; }
+  .card span { font-size: 12px; color: #667; }
+  .filters { padding: 0 16px 8px; display: flex; gap: 8px; flex-wrap: wrap; }
+  select, input, button { font: inherit; padding: 5px 8px; border: 1px solid #ccd; border-radius: 6px; background: #fff; }
+  button { cursor: pointer; }
+  button.primary { background: #1f6feb; color: #fff; border-color: #1f6feb; }
+  main { display: grid; grid-template-columns: minmax(320px, 1fr) 1.2fr; gap: 12px; padding: 0 16px 16px; }
+  table { width: 100%; border-collapse: collapse; background: #fff; border-radius: 8px; overflow: hidden; font-size: 13px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #eef; }
+  tr.row { cursor: pointer; } tr.row:hover, tr.sel { background: #eef4ff; }
+  .pill { font-size: 11px; padding: 1px 6px; border-radius: 10px; background: #eef; }
+  .pill.human { background: #ffe8b3; }
+  #detail { background: #fff; border-radius: 8px; padding: 12px; min-height: 300px; }
+  .msgs { max-height: 340px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }
+  .m { padding: 6px 10px; border-radius: 10px; max-width: 80%; white-space: pre-wrap; font-size: 14px; }
+  .m.customer { background: #eef; align-self: flex-start; }
+  .m.agent { background: #dcf8c6; align-self: flex-end; }
+  .m.ops { background: #ffe8b3; align-self: flex-end; }
+  .tl { font-size: 12px; color: #556; max-height: 160px; overflow-y: auto; }
+  .muted { color: #889; font-size: 12px; }
+</style>
+</head>
+<body>
+<header><strong>Dellivery NDR desk</strong><span class="muted" id="updated"></span></header>
+<section class="metrics" id="metrics"></section>
+<section class="filters">
+  <select id="f-state"><option value="">All states</option><option>started</option><option>collecting</option>
+    <option>confirming</option><option>resolved</option><option>closed</option><option>handed_to_ops</option></select>
+  <select id="f-reason"><option value="">All reasons</option><option>CUSTOMER_NOT_REACHABLE</option>
+    <option>ADDRESS_ISSUE</option><option>FUTURE_DELIVERY_REQUESTED</option><option>CUSTOMER_REFUSED</option>
+    <option>COD_NOT_READY</option></select>
+  <select id="f-language"><option value="">All languages</option><option value="en">English</option>
+    <option value="hinglish">Hinglish</option><option value="hi">Hindi</option><option value="ta">Tamil</option></select>
+  <select id="f-takeover"><option value="">Bot and desk</option><option value="1">Desk has it</option>
+    <option value="0">Bot has it</option></select>
+  <input id="f-awb" placeholder="Search AWB">
+</section>
+<main>
+  <table><thead><tr><th>AWB</th><th>Reason</th><th>Lang</th><th>State</th><th>Last message</th></tr></thead>
+    <tbody id="rows"></tbody></table>
+  <section id="detail"><p class="muted">Pick a conversation to see it.</p></section>
+</main>
+<script>
+// Customer text is always set with textContent, never innerHTML, so a message can't run code here.
+const $ = (id) => document.getElementById(id);
+let selected = null;
+
+function el(tag, text, cls) { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; if (cls) e.className = cls; return e; }
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.status);
+  return r.json();
+}
+
+async function loadMetrics() {
+  const m = await api("/api/ops/metrics");
+  const cards = [["Conversations", m.conversations], ["Rescued", m.rescued],
+    ["Rescue rate", m.rescue_rate == null ? "-" : Math.round(m.rescue_rate * 100) + "%"],
+    ["Returned", m.returned_to_seller], ["Opted out", m.opted_out], ["With the desk", m.handed_to_ops],
+    ["Desk took over", m.human_takeovers_open], ["Failed TMS writes", m.failed_tms_writes],
+    ["Median minutes to resolve", m.median_minutes_to_resolve ?? "-"]];
+  $("metrics").replaceChildren(...cards.map(([label, value]) => {
+    const c = el("div", undefined, "card"); c.append(el("b", String(value)), el("span", label)); return c; }));
+}
+
+async function loadList() {
+  const q = new URLSearchParams({ state: $("f-state").value, reason: $("f-reason").value,
+    language: $("f-language").value, takeover: $("f-takeover").value, awb: $("f-awb").value });
+  const data = await api("/api/ops/conversations?" + q);
+  $("rows").replaceChildren(...data.conversations.map((c) => {
+    const tr = el("tr", undefined, "row" + (c.id === selected ? " sel" : ""));
+    const state = el("td"); state.append(el("span", c.state, "pill"));
+    if (c.human_takeover) state.append(" ", el("span", "desk", "pill human"));
+    tr.append(el("td", c.awb), el("td", c.reason), el("td", c.language), state, el("td", (c.last_text || "").slice(0, 60)));
+    tr.onclick = () => { selected = c.id; loadDetail(); loadList(); };
+    return tr;
+  }));
+  $("updated").textContent = "Updated " + new Date().toLocaleTimeString();
+}
+
+async function loadDetail() {
+  if (!selected) return;
+  const d = await api("/api/ops/conversations/" + selected);
+  const c = d.conversation, box = $("detail");
+  const old = box.querySelector("form input");  // keep what the desk agent is typing across refreshes
+  const draft = old ? old.value : "", hadFocus = old && old === document.activeElement;
+  const head = el("div");
+  head.append(el("strong", c.awb + "  "), el("span", c.reason + " · " + c.language + " · " + c.state, "muted"));
+  const actions = el("div");
+  const toggle = el("button", c.human_takeover ? "Hand back to bot" : "Take over", c.human_takeover ? "" : "primary");
+  toggle.onclick = async () => { await api(`/api/ops/conversations/${selected}/${c.human_takeover ? "release" : "takeover"}`, { method: "POST" }); refresh(); };
+  actions.append(toggle);
+  const msgs = el("div", undefined, "msgs");
+  d.messages.forEach((m) => msgs.append(el("div", m.text, "m " + m.sender)));
+  const form = el("form");
+  if (c.human_takeover) {
+    const input = el("input"); input.placeholder = "Message the customer"; input.style.width = "70%";
+    const send = el("button", "Send", "primary");
+    input.value = draft;
+    form.append(input, " ", send);
+    form.onsubmit = async (e) => { e.preventDefault(); if (!input.value.trim()) return;
+      try { await api(`/api/ops/conversations/${selected}/messages`, { method: "POST",
+        headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: input.value }) }); input.value = ""; refresh(); }
+      catch (err) { alert(err.message); } };
+  }
+  const outcome = el("pre", JSON.stringify(d.outcome, null, 1), "muted");
+  const tl = el("div", undefined, "tl");
+  d.timeline.forEach((t) => tl.append(el("div", new Date(t.created_at * 1000).toLocaleString() + "  " + t.event)));
+  box.replaceChildren(head, actions, msgs, form, el("h4", "Outcome"), outcome, el("h4", "Timeline"), tl);
+  msgs.scrollTop = msgs.scrollHeight;
+  const now = box.querySelector("form input"); if (now && hadFocus) now.focus();
+}
+
+function refresh() { loadMetrics().catch(console.error); loadList().catch(console.error); loadDetail().catch(console.error); }
+["f-state", "f-reason", "f-language", "f-takeover"].forEach((id) => $(id).onchange = refresh);
+$("f-awb").oninput = refresh;
+refresh();
+setInterval(refresh, 5000);
+</script>
+</body>
+</html>

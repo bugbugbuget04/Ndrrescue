@@ -74,6 +74,11 @@ INTRO = re.compile(r"^(?:it is|it's|its|full address|new address|correct address
 ADDRESS_TALK = re.compile(r"(address|pata\b|पता|முகவரி)", re.I)
 
 
+def is_stop(text: str) -> bool:
+    low = text.strip().lower()
+    return low.strip(" .!") in STOP_WORDS or low.startswith("stop")
+
+
 def detect_language(text: str, default: str = "en") -> str:
     if re.search(r"[\u0B80-\u0BFF]", text):
         return "ta"
@@ -217,7 +222,7 @@ def step(conv: dict, text: str, check_pincode=None) -> tuple[list[str], str, dic
         return [], state, outcome, None
 
     # 1. Safety exits, always rule-based
-    if low.strip(" .!") in STOP_WORDS or low.startswith("stop"):
+    if is_stop(t):
         return [say("opted_out", lang)], "closed", outcome, "opt_out"
     if state == "resolved":
         return [say("already_done", lang)], "resolved", outcome, None

@@ -30,8 +30,9 @@ class Store:
         self.db.executescript(SCHEMA)
         # added Dec 22 for the reminder; ALTER keeps databases made by the Dec 21 version working
         # ndr_city added Dec 23: the city on the NDR, used when the pincode check gives none
+        # resolved_at added Dec 24, for the time-to-resolve metric
         for col in ("reminders_sent INTEGER DEFAULT 0", "last_agent_at REAL", "last_customer_at REAL",
-                    "ndr_city TEXT"):
+                    "ndr_city TEXT", "resolved_at REAL"):
             try:
                 self.db.execute(f"ALTER TABLE conversations ADD COLUMN {col}")
             except sqlite3.OperationalError:
@@ -56,9 +57,12 @@ class Store:
         return c
 
     def update_conversation(self, cid: str, state: str, outcome: dict, language: str | None = None):
+        now = time.time()
         self.db.execute("UPDATE conversations SET state=?, outcome=?, updated_at=?, "
-                        "language=COALESCE(?, language) WHERE id=?",
-                        (state, json.dumps(outcome), time.time(), language, cid))
+                        "language=COALESCE(?, language), "
+                        "resolved_at=CASE WHEN ?='resolved' AND resolved_at IS NULL THEN ? ELSE resolved_at END "
+                        "WHERE id=?",
+                        (state, json.dumps(outcome), now, language, state, now, cid))
         self.db.commit()
 
     def add_message(self, cid: str, sender: str, text: str):
@@ -100,3 +104,64 @@ class Store:
         rows = self.db.execute("SELECT event, detail, created_at FROM timeline "
                                "WHERE awb=? ORDER BY id", (awb,)).fetchall()
         return [{**dict(r), "detail": json.loads(r["detail"])} for r in rows]
+
+    # ---- ops console (added Dec 24) ------------------------------------------
+    def list_conversations(self, state: str = "", reason: str = "", language: str = "",
+                           awb: str = "", takeover: str = "", limit: int = 200) -> list[dict]:
+        """Newest first, with the last message, for the ops console list."""
+        sql = ("SELECT c.*, (SELECT text FROM messages m WHERE m.conversation_id=c.id "
+               "ORDER BY m.id DESC LIMIT 1) AS last_text FROM conversations c WHERE 1=1")
+        args: list = []
+        for col, val in (("state", state), ("reason", reason), ("language", language)):
+            if val:
+                sql += f" AND c.{col}=?"
+                args.append(val)
+        if awb:
+            sql += " AND c.awb LIKE ?"
+            args.append(f"%{awb}%")
+        if takeover in ("0", "1"):
+            sql += " AND c.human_takeover=?"
+            args.append(int(takeover))
+        sql += " ORDER BY c.updated_at DESC LIMIT ?"
+        args.append(limit)
+        rows = self.db.execute(sql, args).fetchall()
+        out = []
+        for r in rows:
+            c = dict(r)
+            c["outcome"] = json.loads(c["outcome"]) if c["outcome"] else {}
+            out.append(c)
+        return out
+
+    def set_takeover(self, cid: str, on: bool):
+        self.db.execute("UPDATE conversations SET human_takeover=?, updated_at=? WHERE id=?",
+                        (1 if on else 0, time.time(), cid))
+        self.db.commit()
+
+    def metrics(self) -> dict:
+        """Numbers Ritu asked for: rescued, returned, time to resolve, desk load."""
+        by_state = {r[0]: r[1] for r in self.db.execute(
+            "SELECT state, COUNT(*) FROM conversations GROUP BY state")}
+        events = {r[0]: r[1] for r in self.db.execute(
+            "SELECT event, COUNT(DISTINCT awb) FROM timeline GROUP BY event")}
+        total = sum(by_state.values())
+        rescued = sum(events.get(f"tms_{a}_ok", 0) for a in ("reattempt", "address", "prepaid"))
+        minutes = sorted((r[0] - r[1]) / 60 for r in self.db.execute(
+            "SELECT resolved_at, created_at FROM conversations WHERE resolved_at IS NOT NULL"))
+        median = None
+        if minutes:
+            mid = len(minutes) // 2
+            median = minutes[mid] if len(minutes) % 2 else (minutes[mid - 1] + minutes[mid]) / 2
+        takeovers = self.db.execute("SELECT COUNT(*) FROM conversations WHERE human_takeover=1").fetchone()[0]
+        failed = sum(v for k, v in events.items() if k.startswith("tms_") and k.endswith("_failed"))
+        return {
+            "conversations": total,
+            "by_state": by_state,
+            "rescued": rescued,
+            "rescue_rate": round(rescued / total, 3) if total else None,
+            "returned_to_seller": events.get("tms_rto_ok", 0),
+            "opted_out": events.get("tms_opt_out_ok", 0),
+            "handed_to_ops": events.get("handed_to_ops", 0),
+            "human_takeovers_open": takeovers,
+            "failed_tms_writes": failed,
+            "median_minutes_to_resolve": round(median, 1) if median is not None else None,
+        }

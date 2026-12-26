@@ -4,10 +4,14 @@ Includes the two test hooks AccioJob's automated tests call (names must stay
 exactly as in the brief), turned on by ENABLE_EVAL_HOOKS=true.
 """
 import os
+import secrets
 import time
+from pathlib import Path
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
+from fastapi.responses import HTMLResponse
+from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from pydantic import BaseModel
 
 from app import agent
@@ -116,6 +120,9 @@ def eval_message(cid: str, req: MsgReq):
     if not conv:
         raise HTTPException(404)
     store.add_message(cid, "customer", req.text)
+    if conv.get("human_takeover") and not agent.is_stop(req.text):
+        # a desk agent owns this chat: the bot stays quiet (STOP is still honoured)
+        return {"messages": []}
     tms = TMSClient(BASE_URL, KEYS[cid])
     replies, state, outcome, action = agent.step(conv, req.text, pincode_checker(tms, conv["awb"]))
     lang = agent.detect_language(req.text, conv.get("language") or "en")
@@ -175,3 +182,97 @@ def reminders_job():
 @app.get("/api/shipments/{awb}/timeline")
 def shipment_timeline(awb: str):
     return store.timeline(awb)
+
+
+# ---- ops console (M5, added Dec 24) -------------------------------------------
+# One desk login from .env (OPS_USERNAME / OPS_PASSWORD). With no password set,
+# the console stays locked rather than open to anyone.
+security = HTTPBasic()
+OPS_PAGE = Path(__file__).parent / "static" / "ops.html"
+
+
+def require_ops(creds: HTTPBasicCredentials = Depends(security)) -> str:
+    user, password = os.getenv("OPS_USERNAME", "ops"), os.getenv("OPS_PASSWORD", "")
+    ok = bool(password) and secrets.compare_digest(creds.username.encode(), user.encode()) \
+        and secrets.compare_digest(creds.password.encode(), password.encode())
+    if not ok:
+        raise HTTPException(401, "wrong login", headers={"WWW-Authenticate": "Basic"})
+    return creds.username
+
+
+def console_row(c: dict) -> dict:
+    """What the list shows. Phone numbers are masked; the desk sees the rest."""
+    return {"id": c["id"], "awb": c["awb"], "reason": c["reason"], "language": c["language"],
+            "state": c["state"], "human_takeover": bool(c["human_takeover"]),
+            "action": (c.get("outcome") or {}).get("action"), "updated_at": c["updated_at"],
+            "last_text": mask(c.get("last_text") or "")}
+
+
+class OpsMsg(BaseModel):
+    text: str
+
+
+@app.get("/ops", response_class=HTMLResponse)
+def ops_page(user: str = Depends(require_ops)):
+    return OPS_PAGE.read_text(encoding="utf-8")
+
+
+@app.get("/api/ops/conversations")
+def ops_list(state: str = "", reason: str = "", language: str = "", awb: str = "",
+             takeover: str = "", user: str = Depends(require_ops)):
+    rows = store.list_conversations(state, reason, language, awb, takeover)
+    return {"conversations": [console_row(c) for c in rows]}
+
+
+@app.get("/api/ops/conversations/{cid}")
+def ops_conversation(cid: str, user: str = Depends(require_ops)):
+    conv = store.get_conversation(cid)
+    if not conv:
+        raise HTTPException(404)
+    msgs = [{**m, "text": mask(m["text"])} for m in store.messages(cid)]
+    return {"conversation": console_row({**conv, "last_text": ""}), "outcome": conv["outcome"],
+            "messages": msgs, "timeline": store.timeline(conv["awb"])}
+
+
+@app.post("/api/ops/conversations/{cid}/takeover")
+def ops_takeover(cid: str, user: str = Depends(require_ops)):
+    conv = store.get_conversation(cid)
+    if not conv:
+        raise HTTPException(404)
+    store.set_takeover(cid, True)
+    store.add_event(conv["awb"], "human_takeover", {"by": user})
+    return {"ok": True}
+
+
+@app.post("/api/ops/conversations/{cid}/release")
+def ops_release(cid: str, user: str = Depends(require_ops)):
+    conv = store.get_conversation(cid)
+    if not conv:
+        raise HTTPException(404)
+    store.set_takeover(cid, False)
+    store.add_event(conv["awb"], "handed_back_to_bot", {"by": user})
+    return {"ok": True}
+
+
+@app.post("/api/ops/conversations/{cid}/messages")
+def ops_send(cid: str, req: OpsMsg, user: str = Depends(require_ops)):
+    """A desk agent writes to the customer. Only after taking the chat over,
+    never to someone who opted out, and through the same money-promise guard."""
+    conv = store.get_conversation(cid)
+    if not conv:
+        raise HTTPException(404)
+    if not conv["human_takeover"]:
+        raise HTTPException(409, "take over the chat first")
+    if any(m["sender"] == "customer" and agent.is_stop(m["text"]) for m in store.messages(cid)):
+        raise HTTPException(409, "customer opted out; no more messages")
+    text = guard(req.text.strip())
+    if not text:
+        raise HTTPException(422, "empty message")
+    store.add_message(cid, "ops", text)
+    store.add_event(conv["awb"], "ops_message", {"by": user})
+    return {"ok": True, "text": text}
+
+
+@app.get("/api/ops/metrics")
+def ops_metrics(user: str = Depends(require_ops)):
+    return store.metrics()

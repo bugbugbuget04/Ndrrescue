@@ -5,8 +5,8 @@ An AI agent that contacts customers whose cash-on-delivery order failed, fixes t
 Setup -
 1. python -m venv .venv, then activate it
 2. pip install -r requirements.txt
-3. Copy .env.example to .env and fill in TMS_API_KEY and GEMINI_API_KEY (free key from Google AI Studio). Without a Gemini key the agent still works using rules only.
-4. uvicorn app.main:app --reload
+3. Copy .env.example to .env and fill in TMS_API_KEY, GEMINI_API_KEY (free key from Google AI Studio) and OPS_PASSWORD. Without a Gemini key the agent still works using rules only.
+4. uvicorn app.main:app --reload, then open http://127.0.0.1:8000/ops for the ops console
 5. pytest
 6. Score the agent on the 300 sample chats: python -m eval.run_eval path/to/sample_conversations.jsonl
 
@@ -29,15 +29,17 @@ Feature status -
 - M2 TMS client: retries, backoff, rate limit, pagination, idempotent writes (tests/test_tms.py)
 - M3 Conversation agent: all 5 failure reasons, address capture over several messages (house number, landmark, pincode), replies in English, Hinglish, Hindi and Tamil, reads the outcome back before writing, one reminder then hand-off to ops (POST /api/jobs/reminders, run it every few minutes)
 - M4 Write-back and timeline: app/main.py and app/store.py. Failed writes are never reported to the customer as done; a refused address asks for the pincode again, an outage hands the chat to the desk.
-- M5 Ops console: not started
+- M5 Ops console: /ops (app/static/ops.html, API under /api/ops). Live list refreshed every 5 seconds with filters for state, failure reason, language, desk or bot, and AWB search. Conversation view with messages and the shipment timeline. Take over and hand back: while the desk has a chat the bot stays quiet (STOP still works), and desk messages go through the same no-refund guard. Metrics: conversations, rescued, rescue rate, returned, opted out, with the desk, failed TMS writes, median minutes to resolve. Phone numbers are masked in the console.
 - M6 Safety: STOP opt-out, phone masking before Gemini and in logs, guard on every outgoing message that blocks refund, discount and free delivery promises
 - G1 Eval: eval/run_eval.py. Dec 23, rules only: right action 300/300, right details 300/300 (day, slot, pincode, and from Dec 23 also the address line and landmark), language detected 284/300, 0 money promises. The rules were tuned on these same 300 chats, so real chats will score lower.
 - Bonus pincode check: every pincode is checked against the TMS before the address is read back or written (tests/test_day2.py)
 - Bonus native-script replies: Hindi in Devanagari and Tamil in Tamil script
 
-Test logins - TODO once the ops console exists.
+Test logins -
+- Ops console: username from OPS_USERNAME (default ops) and the password from OPS_PASSWORD. The login for the live link will be listed here once it's deployed.
 
 AI usage log -
 - Dec 21: starter project and discovery draft made with Claude, then read and run line by line.
 - Dec 22: used Claude to add the Gemini step (app/llm.py), the reply templates in four languages (app/replies.py), the safety guard, the reminder job and the eval script. I chose to let Gemini only label messages, never write replies, so it can't promise refunds. Tests added in tests/test_day1.py; ran pytest and the eval myself.
 - Dec 23: used Claude to add the address flow (house number, landmark and pincode over several messages), the TMS pincode check with caching, and safer write-back handling (refused address asks again, TMS outage goes to the desk). I chose to check the pincode before the read-back so the customer never confirms an address we can't deliver to. Tests added in tests/test_day2.py; ran pytest and the eval myself.
+- Dec 24: used Claude to add the ops console (list with filters, conversation view, human takeover and hand-back, metrics) and the desk login. I chose a single page with plain JavaScript instead of a frontend framework, so there's nothing extra to build or deploy, and customer text is always shown as plain text so it can't run code in the console. Tests added in tests/test_day3.py; ran pytest myself.
