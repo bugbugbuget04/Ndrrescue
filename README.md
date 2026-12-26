@@ -54,7 +54,7 @@ Live link - https://ndrrescue.onrender.com (free plan: the first request after a
 
 Test logins -
 
-* Ops console: https://ndrrescue.onrender.com/ops, username ops, password Jesus@66isGod
+* Ops console: https://ndrrescue.onrender.com/ops, username ops, password JesusisGod@444
 * Demo chat: https://ndrrescue.onrender.com/chat needs no login; paste a TMS sandbox key (POST /v1/sandbox/tenants gives one).
 * AccioJob test hooks: POST https://ndrrescue.onrender.com/api/eval/conversations and /api/eval/conversations/{id}/messages
 
