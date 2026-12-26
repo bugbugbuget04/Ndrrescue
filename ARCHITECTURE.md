@@ -2,6 +2,34 @@ Architecture - Dellivery NDR Rescue
 
 One Python service (FastAPI) with a SQLite database. It talks to Dellivery's TMS sandbox and, when a key is set, to Gemini.
 
+Diagram -
+
+```mermaid
+flowchart LR
+    TMS[(Dellivery TMS sandbox)] -- GET /v1/ndr, polled --> Poller[NDR poller]
+    Poller --> Store[(SQLite: conversations, messages, timeline)]
+    Customer((Customer)) <-- web chat /chat --> API[FastAPI app]
+    API --> Agent[agent.py: rules first]
+    Agent -- only when rules can't tell, phone numbers masked --> Gemini[Gemini: intent label only]
+    Agent --> Replies[replies.py templates + guard]
+    API -- pincode check, idempotent writes --> TMS
+    API --> Store
+    Desk((NDR desk)) <-- /ops, login --> API
+    Jobs[Reminder job] --> Store
+```
+
+The same in plain text:
+
+TMS --(poll NDRs)--> poller --> SQLite <-- FastAPI app <--> customer web chat
+FastAPI app --> agent (rules, then Gemini label) --> fixed reply templates + guard
+FastAPI app --(pincode check, writes with Idempotency-Key)--> TMS
+Ops console (/ops) <--> FastAPI app <--> SQLite; reminder job --> SQLite
+
+Data model (SQLite, app/store.py) -
+- conversations: id, awb, brand, reason (NDR reason code), language, state (started, collecting, confirming, resolved, closed, handed_to_ops), outcome (JSON: action plus date and slot, or address fields, rejected pincodes), human_takeover, reminders_sent, last_agent_at, last_customer_at, ndr_city, created_at, updated_at, resolved_at.
+- messages: id, conversation_id, sender (customer, agent or ops), text, created_at.
+- timeline: id, awb, event (ndr_received, pincode_checked, llm_usage, tms_<action>_ok or _failed, reminder_sent, human_takeover, handed_to_ops and so on), detail (JSON), created_at. One shipment's full story in order; metrics and cost per rescue are computed from it.
+
 Flow of one failed delivery -
 1. The poller (POST /api/jobs/poll, or every JOBS_EVERY_MIN minutes in the background) reads open NDRs from GET /v1/ndr, page by page. Polling is the source of truth because the webhook drops events. Each new AWB gets a conversation and a greeting in the customer's language. An AWB we already know is never contacted again, so STOP holds.
 2. Each customer message goes to app/agent.py (step). Rules run first. Only if the rules can't tell what the customer wants does app/llm.py ask Gemini for a JSON label, with phone numbers masked and thinking switched off. Address messages never go to Gemini.
